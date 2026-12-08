@@ -65,7 +65,7 @@ export async function runDailyResearch(ws:string):Promise<{state:string;report?:
       }else{
         try{
           const {fetchOverpass}=await import("./radar.server");
-          const res=await fetchOverpass(overpassQuery(target));
+          const res=await fetchOverpass(overpassQuery(target), 40000);
           companies=parseElements(res.elements,target);fetchedAt=new Date().toISOString();source="OpenStreetMap via "+new URL(res.endpoint).host;
           const write=await supabaseAdmin.from("search_cache").upsert({key,payload:companies,fetched_at:fetchedAt,expires_at:new Date(Date.now()+CACHE_TTL_MS).toISOString()});
           if(write.error)warning="Não foi possível atualizar o cache geral.";

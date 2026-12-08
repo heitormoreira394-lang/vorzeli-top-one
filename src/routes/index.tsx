@@ -27,8 +27,8 @@ type LocalLead = { id: string; name: string; city: string; category: string; web
 function fromLocal(l: LocalLead): Lead {
   return { id: "local:" + l.id, sourceId: l.id, sourceUrl: l.source, name: l.name, city: l.city, category: l.category, website: l.website, websiteStatus: websiteStatus(l.website, l.verified), phone: l.phone, whatsapp: l.whatsapp, hours: l.hours, stage: l.stage, note: l.note, assignedTo: null, reminderAt: null, analysis: null, fetchedAt: null, updatedAt: "" };
 }
-function readLocal(): LocalLead[] {
-  try { const raw = localStorage.getItem(LOCAL_KEY); const v = raw ? JSON.parse(raw) : []; return Array.isArray(v) ? v.filter((l: LocalLead) => l && typeof l.id === "string" && /^(node|way|relation)\/\d+$/.test(l.id) && typeof l.name === "string") : []; } catch { return []; }
+function readLocal(userId: string): LocalLead[] {
+  try { const raw = localStorage.getItem(LOCAL_KEY + ":" + userId); const v = raw ? JSON.parse(raw) : []; return Array.isArray(v) ? v.filter((l: LocalLead) => l && typeof l.id === "string" && /^(node|way|relation)\/\d+$/.test(l.id) && typeof l.name === "string") : []; } catch { return []; }
 }
 const companyToLead = (c: Company): Lead => ({ id: "new:" + c.sourceId, ...c, websiteStatus: websiteStatus(c.website, false), stage: "Novo", note: "", assignedTo: null, reminderAt: null, analysis: null, fetchedAt: null, updatedAt: "" });
 const fmt = (iso: string | null) => iso ? new Date(iso).toLocaleString("pt-BR") : "—";
@@ -37,7 +37,7 @@ function Index() {
   const { user, loading } = useAuth();
   if (loading) return <div className="min-h-screen bg-[#09111f] text-slate-400 flex items-center justify-center">Carregando…</div>;
   if (!user) return <Login />;
-  return <App userId={user.id} email={user.email ?? ""} />;
+  return <App key={user.id} userId={user.id} email={user.email ?? ""} />;
 }
 
 function Login() {
@@ -77,8 +77,8 @@ function App({ userId, email }: { userId: string; email: string }) {
   const [tab, setTab] = useState("Radar");
   const [localMode, setLocalMode] = useState(false);
   const [localLeads, setLocalLeads] = useState<LocalLead[]>([]);
-  useEffect(() => { setLocalLeads(readLocal()); }, []);
-  const saveLocal = (next: LocalLead[]) => { setLocalLeads(next); try { localStorage.setItem(LOCAL_KEY, JSON.stringify(next)); } catch { setStatus("Falha ao salvar no navegador."); } };
+  useEffect(() => { setLocalLeads(readLocal(userId)); }, [userId]);
+  const saveLocal = (next: LocalLead[]) => { setLocalLeads(next); try { localStorage.setItem(LOCAL_KEY + ":" + userId, JSON.stringify(next)); } catch { setStatus("Falha ao salvar no navegador."); } };
 
   const mq = useQuery({ queryKey: ["membership", userId], queryFn: async () => { const { data, error } = await supabase.from("workspace_members").select("workspace_id, role, workspaces(name)").eq("user_id", userId).limit(1).maybeSingle(); if (error) throw error; return data; } });
   const ws = mq.data?.workspace_id ?? null; const isOwner = mq.data?.role === "owner";
@@ -86,7 +86,7 @@ function App({ userId, email }: { userId: string; email: string }) {
   const leadsQ = useQuery({ enabled: !!ws, queryKey: ["leads", ws], queryFn: async () => { const { data, error } = await supabase.from("leads").select("*").eq("workspace_id", ws!).order("updated_at", { ascending: false }).limit(5000); if (error) throw error; return (data as Record<string, unknown>[]).map(fromRow); } });
   const usageQ = useQuery({ enabled: !!ws, queryKey: ["usage", ws], queryFn: async () => { const m = new Date(); m.setUTCDate(1); m.setUTCHours(0, 0, 0, 0); const { count } = await supabase.from("usage_log").select("id", { count: "exact", head: true }).eq("workspace_id", ws!).eq("kind", "ai").gt("created_at", m.toISOString()); return count ?? 0; } });
   const cloudOff = !mq.isLoading && !ws;
-  const useLocal = localMode || cloudOff;
+  const useLocal = localMode && !!ws;
   const crm: Lead[] = useLocal ? localLeads.map(fromLocal) : leadsQ.data ?? [];
   const bySource = useMemo(() => new Map(crm.map(l => [l.sourceId, l])), [crm]);
   const members = membersQ.data ?? [];
@@ -110,6 +110,7 @@ function App({ userId, email }: { userId: string; email: string }) {
 
   const saveMut = useMutation({
     mutationFn: async (l: Lead) => {
+      if (!ws) throw new Error("Workspace não autorizado.");
       if (useLocal) { if (!localLeads.some(x => x.id === l.sourceId)) saveLocal([...localLeads, { id: l.sourceId, name: l.name, city: l.city, category: l.category, website: l.website, phone: l.phone, whatsapp: l.whatsapp, hours: l.hours, source: l.sourceUrl, stage: l.stage, note: l.note, verified: l.websiteStatus === "revisado" }]); return null; }
       const { data, error } = await supabase.from("leads").upsert({ workspace_id: ws!, source_id: l.sourceId, source_url: l.sourceUrl, name: l.name, city: l.city, category: l.category, website: l.website, website_status: l.websiteStatus, phone: l.phone, whatsapp: l.whatsapp, hours: l.hours, fetched_at: result?.fetchedAt || null, created_by: userId }, { onConflict: "workspace_id,source_id", ignoreDuplicates: true }).select("*").maybeSingle();
       if (error) throw error;
@@ -123,11 +124,11 @@ function App({ userId, email }: { userId: string; email: string }) {
   async function updateLead(l: Lead, patch: Partial<Lead>, detail?: string) {
     const next = { ...l, ...patch };
     if (useLocal) { setSelected(next); saveLocal(localLeads.map(x => x.id === l.sourceId ? { ...x, stage: next.stage, note: next.note, website: next.website, verified: next.websiteStatus === "revisado" } : x)); return; }
-    if (l.id.startsWith("new:")) return;
+    if (!ws || l.id.startsWith("new:")) throw new Error("Lead não salvo ou workspace não autorizado.");
     const changes = { ...(patch.stage !== undefined ? {stage:patch.stage} : {}), ...(patch.note !== undefined ? {note:patch.note} : {}), ...(patch.website !== undefined ? {website:patch.website} : {}), ...(patch.websiteStatus !== undefined ? {website_status:patch.websiteStatus} : {}), ...(patch.assignedTo !== undefined ? {assigned_to:patch.assignedTo} : {}), ...(patch.reminderAt !== undefined ? {reminder_at:patch.reminderAt} : {}) };
     const { data: updated, error } = await supabase.from("leads").update(changes).eq("id", l.id).select("*").single();
     if (error || !updated) { setStatus("Falha ao salvar alteração."); throw new Error("Falha ao salvar alteração."); }
-    setSelected(fromRow(updated as Record<string, unknown>));
+    setSelected(current=>current?.id===l.id?fromRow(updated as Record<string, unknown>):current);
     if (detail) await supabase.from("lead_events").insert({ workspace_id: ws!, lead_id: l.id, user_id: userId, detail });
     void qc.invalidateQueries({ queryKey: ["leads", ws] }); void qc.invalidateQueries({ queryKey: ["events", l.id] });
   }
@@ -163,17 +164,18 @@ function App({ userId, email }: { userId: string; email: string }) {
     <div className="flex min-h-screen flex-col md:flex-row">
       <aside className="md:w-60 shrink-0 border-b md:border-b-0 md:border-r border-slate-800 bg-[#0d1727] p-5">
         <div className="flex items-center gap-3 mb-6 md:mb-10"><div className="rounded-xl bg-blue-600 p-2"><Radar size={25} /></div><div className="text-xl font-bold tracking-tight">vorzeli<span className="text-blue-400">.</span><div className="text-[10px] uppercase tracking-[.3em] text-slate-400">Digital / Radar</div></div></div>
-        <nav className="flex md:flex-col gap-2 overflow-x-auto">{([["Radar", Search], ["CRM", Users], ["Visão geral", LayoutDashboard], ["Equipe", UserPlus], ["Comercial", Sparkles]] as const).map(([label, I]) => <button key={label} onClick={() => setTab(label)} className={"flex shrink-0 items-center gap-3 rounded-lg px-3 py-3 text-sm text-left " + (tab === label ? "bg-blue-600/20 text-blue-300" : "text-slate-400 hover:bg-slate-800")}><I size={18} />{label}</button>)}</nav>
+        <nav className="flex md:flex-col gap-2 overflow-x-auto">{([["Radar", Search], ["CRM", Users], ["Visão geral", LayoutDashboard], ["Equipe", UserPlus], ["Comercial", Sparkles]] as const).map(([label, I]) => <button key={label} onClick={() => {setTab(label);setSelected(null);}} className={"flex shrink-0 items-center gap-3 rounded-lg px-3 py-3 text-sm text-left " + (tab === label ? "bg-blue-600/20 text-blue-300" : "text-slate-400 hover:bg-slate-800")}><I size={18} />{label}</button>)}</nav>
         <div className="mt-8 space-y-3 text-xs text-slate-400">
           <div className="truncate">{email}</div>
           <div>{useLocal ? "● CRM local (somente este navegador)" : "● CRM sincronizado: " + (mq.data?.workspaces?.name ?? "")}</div>
           {ws && <label className="flex gap-2 items-center"><input type="checkbox" checked={localMode} onChange={e => setLocalMode(e.target.checked)} /><HardDrive size={14} /> Usar CRM local (fallback)</label>}
-          <button onClick={() => void supabase.auth.signOut()} className="flex gap-2 items-center text-slate-300"><LogOut size={14} /> Sair</button>
+          <button onClick={async () => { const {error}=await supabase.auth.signOut(); if(!error) qc.clear(); else setStatus("Falha ao sair."); }} className="flex gap-2 items-center text-slate-300"><LogOut size={14} /> Sair</button>
         </div>
       </aside>
       <main className="min-w-0 flex-1 p-5 md:p-10 max-w-[1500px]">
         <header className="mb-8"><div className="text-xs text-blue-400 uppercase tracking-[.2em]">Inteligência comercial</div><h1 className="text-3xl font-semibold mt-2">{tab === "Radar" ? "Encontre sua próxima venda" : tab === "CRM" ? "Pipeline comercial" : tab === "Equipe" ? "Equipe do workspace" : tab === "Comercial" ? "Inteligência de vendas" : "Visão geral"}</h1></header>
-        {cloudOff && <div className="mb-5 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-amber-200">Sua conta não pertence a nenhum workspace. Usando CRM local; a busca no radar exige convite para um workspace.</div>}
+        {(mq.isError || leadsQ.isError || membersQ.isError) && <p role="alert" className="mb-4 text-sm text-amber-300">Falha ao sincronizar dados. Recarregue a página antes de editar ou interpretar os indicadores.</p>}
+        {cloudOff && <div className="mb-5 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-amber-200">Sem workspace autorizado ou falha de conexão. A busca e o CRM exigem um convite válido.</div>}
         {ws && !useLocal && localLeads.length > 0 && <div className="mb-5 rounded-xl border border-blue-500/40 bg-blue-500/10 p-4 text-sm flex flex-wrap gap-3 items-center"><span>Há {localLeads.length} leads no CRM local deste navegador.</span><button onClick={() => void migrate()} className="bg-blue-600 rounded-lg px-3 py-1.5">Migrar para o CRM sincronizado</button><span className="text-xs text-slate-400">Opcional; duplicados pela mesma fonte são ignorados.</span></div>}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-7">{([["Empresas na última busca", result?.companies.length ?? 0], ["Leads no CRM", crm.length], ["Interessados", crm.filter(l => l.stage === "Interessado").length], ["Lembretes vencidos", due]] as const).map(([label, n]) => <div key={label} className="bg-[#101d30] border border-slate-800 rounded-xl p-5"><div className="text-xs text-slate-400">{label}</div><div className="text-3xl font-semibold mt-3">{n}</div></div>)}</div>
 
@@ -213,7 +215,7 @@ function App({ userId, email }: { userId: string; email: string }) {
             {Object.entries(crm.reduce<Record<string, number>>((a, l) => { a[l.category] = (a[l.category] ?? 0) + 1; return a; }, {})).map(([c, n]) => <div key={c} className="flex justify-between"><span>{c}</span><span>{n}</span></div>)}
             {!useLocal && members.map(m => <div key={m.user_id} className="flex justify-between text-slate-300"><span>Responsável: {m.email}</span><span>{crm.filter(l => l.assignedTo === m.user_id).length}</span></div>)}
             <div className="flex justify-between text-slate-300"><span>Sem site revisado manualmente</span><span>{crm.filter(l => l.websiteStatus === "revisado" && !l.website).length}</span></div>
-            {!useLocal && <div className="flex justify-between text-slate-300"><span>Análises de IA neste mês</span><span>{usageQ.data ?? 0} / 60 (limite interno)</span></div>}
+            {!useLocal && <div className="flex justify-between text-slate-300"><span>Análises de IA neste mês</span><span>{usageQ.data ?? 0} / 60 (limite interno, IA externa exige liberação)</span></div>}
             {!crm.length && <p className="text-slate-400">Sem leads ainda. Nenhum dado de exemplo é exibido.</p>}
           </div>
         </section>}
@@ -282,11 +284,11 @@ function Drawer({ lead, saved, local, members, recommended, onClose, onSave, onU
     {cloudLead && wa && <div className="mt-5 rounded-xl border border-slate-700 p-4 text-sm"><div className="font-semibold">Privacidade do WhatsApp</div><p className="text-xs text-slate-400 mt-2">Conversas pessoais ficam bloqueadas por padrão. Autorize somente uma empresa que concordou com atendimento comercial automatizado. A API não garante identificação de chats arquivados; por isso números compartilhados com conversas pessoais têm automação bloqueada. Revogue também a autorização antes de arquivar um cliente.</p><label className="flex gap-2 items-start mt-3"><input type="checkbox" checked={autoAllowed} disabled={["Fechado","Sem interesse"].includes(lead.stage)} onChange={async e=>{try{const next=setAutoAuthorization(note,wa,e.target.checked);setNote(next);await onUpdate(lead,{note:next},e.target.checked?"Atendimento comercial autorizado individualmente":"Atendimento automático desativado");}catch{setMsg("Não foi possível atualizar a autorização.");}}}/> Este contato comercial autorizou atendimento automático</label></div>}
     <div className="mt-6 bg-[#09111f] rounded-xl p-4 text-sm">
       <div className="flex justify-between items-center"><span className="flex gap-2 items-center"><Sparkles size={16} /> Análise · <span className={analysis.origem === "ia" ? "text-violet-300" : "text-slate-300"}>{analysis.origem === "ia" ? "IA (" + (analysis.modelo ?? "") + ")" : "Regras (determinística)"}</span></span>
-        {cloudLead && <button disabled={aiBusy} className="text-xs text-blue-300 disabled:opacity-50" onClick={async () => { setAiBusy(true); setMsg(""); try { const a = await analyze(lead.id); setAnalysis(a); setDraft(a.mensagem); } catch { setMsg("Falha na análise."); } finally { setAiBusy(false); } }}>{aiBusy ? "Analisando…" : "Analisar com IA"}</button>}</div>
+        {cloudLead && <button disabled={aiBusy} className="text-xs text-blue-300 disabled:opacity-50" onClick={async () => { setAiBusy(true); setMsg(""); try { const a = await analyze(lead.id); setAnalysis(a); setDraft(a.mensagem); } catch { setMsg("Falha na análise."); } finally { setAiBusy(false); } }}>{aiBusy ? "Analisando…" : "Gerar análise"}</button>}</div>
       {analysis.aviso && <p className="text-xs text-amber-300 mt-2">{analysis.aviso}</p>}
       <p className="text-xs text-slate-500 mt-1">Baseada só nas evidências públicas acima. Gerada em {fmt(analysis.geradoEm)}.</p>
       {([["Motivos", analysis.motivos], ["Oportunidades", analysis.oportunidades], ["Informações faltantes", analysis.faltantes]] as const).map(([t, items]) => <div key={t} className="mt-3"><div className="text-xs text-slate-400">{t}</div><ul className="list-disc pl-5">{items.map(i => <li key={i}>{i}</li>)}</ul></div>)}
-      {!cloudLead && <p className="text-xs text-slate-500 mt-3">Salve no CRM sincronizado para usar a análise por IA.</p>}
+      {!cloudLead && <p className="text-xs text-slate-500 mt-3">Salve no CRM sincronizado para gerar e guardar a análise.</p>}
     </div>
     {saved && <div className="mt-5 rounded-xl border border-slate-700 p-4 text-sm space-y-3"><h3 className="font-semibold">Atendimento comercial assistido</h3><p className="text-xs text-slate-400">Cole somente a mensagem comercial que você escolheu. O texto fica nesta tela, não é enviado à IA externa nem salvo automaticamente. Não cole conversas pessoais.</p><textarea aria-label="Mensagem comercial recebida" maxLength={4000} rows={3} className={input} value={commercialMessage} onChange={e=>setCommercialMessage(e.target.value)} placeholder="Mensagem recebida do cliente"/>
     {suggestion && <div className="space-y-2"><p className="text-blue-300">Etapa sugerida: {suggestion.next}</p><p>{suggestion.intent==="optout"?"Não responda; registre a recusa.":suggestion.reply}</p>{suggestion.intent!=="optout"&&canContact(lead.stage)&&<button className="text-blue-300" onClick={()=>setDraft(suggestion.reply)}>Usar resposta no rascunho</button>}{(suggestion.intent==="optout"||canContact(lead.stage))&&<button className="block text-blue-300" onClick={async()=>{try{const patch:Partial<Lead>={stage:suggestion.next};if(suggestion.intent==="optout"){patch.note=setAutoAuthorization(note,wa??"",false);setNote(patch.note);setDraft("");}await onUpdate(lead,patch,"Etapa confirmada pela equipe após resposta comercial");setCommercialMessage("");setMsg("Etapa registrada.");}catch{setMsg("Não foi possível registrar a etapa.");}}}>Confirmar etapa sugerida</button>}</div>}
@@ -299,7 +301,7 @@ function Drawer({ lead, saved, local, members, recommended, onClose, onSave, onU
     {canContact(lead.stage) ? <div className="flex flex-wrap gap-2 mt-3">
       <button className="border border-slate-700 rounded-lg px-3 py-2" onClick={async () => { try { await navigator.clipboard.writeText(draft); setMsg("Mensagem copiada."); } catch { setMsg("Não foi possível copiar."); } }}>Copiar mensagem</button>
       {wa && <a className="border border-emerald-500 text-emerald-300 rounded-lg px-4 py-2" href={"https://wa.me/" + wa + "?text=" + encodeURIComponent(draft)} target="_blank" rel="noreferrer">Abrir WhatsApp publicado</a>}
-    </div> : <p className="text-xs text-amber-300 mt-3">Marcado como “Sem interesse”: contato desativado.</p>}
+    </div> : <p className="text-xs text-amber-300 mt-3">Negociação encerrada: contato desativado.</p>}
     <p role="status" className="text-xs text-blue-300 mt-2">{msg}</p>
     {cloudLead && <div className="mt-6"><div className="text-sm mb-2">Histórico</div><ul className="text-xs text-slate-400 space-y-1">{(events.data ?? []).map(ev => <li key={ev.id}>{fmt(ev.created_at)} · {members.find(m => m.user_id === ev.user_id)?.email ?? "membro"} · {ev.detail}</li>)}</ul></div>}
   </section></div>;

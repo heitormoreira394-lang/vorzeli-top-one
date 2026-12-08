@@ -1,5 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { mergeResearch, csvCell } from "@/lib/research";
+import { catalogSchema, formatPrice, packageQuote, pendingAlerts, type Catalog } from "@/lib/catalog";
 import { salesMetrics, segmentInsights, salesReply, proposalDraft, APPROACHES, approachDraft, approachInsights, recordedApproach, recommendedApproach, LOSS_REASONS, recordLossReason, lossInsights, autoAuthorization, setAutoAuthorization, type Approach } from "@/lib/sales";
 import { useEffect, useMemo, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
@@ -7,7 +8,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Radar, Search, LayoutDashboard, Users, Download, ExternalLink, Sparkles, Globe, Plus, Target, CheckCircle2, LogOut, HardDrive, UserPlus, Bell } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
-import { analyzeLead, bootstrapOwner, getBootstrapStatus, inviteMember, searchCompanies, getWhatsAppStatus, getAgentStatus, configureAgent, runAgentNow, type SearchResult } from "@/lib/radar.functions";
+import { analyzeLead, bootstrapOwner, getBootstrapStatus, inviteMember, searchCompanies, getWhatsAppStatus, getAgentStatus, configureAgent, runAgentNow, getCatalog, saveCatalog, type SearchResult } from "@/lib/radar.functions";
 import { CATEGORIES, STAGES, UFS, WEBSITE_LABEL, canContact, deterministicAnalysis, score, scoreBreakdown, websiteStatus, whatsappLink, type Analysis, type Company, type WebsiteStatus } from "@/lib/rules";
 
 export const Route = createFileRoute("/")({
@@ -83,6 +84,8 @@ function App({ userId, email }: { userId: string; email: string }) {
 
   const mq = useQuery({ queryKey: ["membership", userId], queryFn: async () => { const { data, error } = await supabase.from("workspace_members").select("workspace_id, role, workspaces(name)").eq("user_id", userId).limit(1).maybeSingle(); if (error) throw error; return data; } });
   const ws = mq.data?.workspace_id ?? null; const isOwner = mq.data?.role === "owner";
+  const catalogFn=useServerFn(getCatalog);
+  const catalogQ=useQuery({queryKey:["catalog",ws,userId],enabled:!!ws,queryFn:()=>catalogFn({data:{workspaceId:ws!}})});
   const membersQ = useQuery({ enabled: !!ws, queryKey: ["members", ws], queryFn: async () => { const { data, error } = await supabase.from("workspace_members").select("user_id, email, role").eq("workspace_id", ws!); if (error) throw error; return data as Member[]; } });
   const leadsQ = useQuery({ enabled: !!ws, queryKey: ["leads", ws], queryFn: async () => { const { data, error } = await supabase.from("leads").select("*").eq("workspace_id", ws!).order("updated_at", { ascending: false }).limit(5000); if (error) throw error; return (data as Record<string, unknown>[]).map(fromRow); } });
   const usageQ = useQuery({ enabled: !!ws, queryKey: ["usage", ws], queryFn: async () => { const m = new Date(); m.setUTCDate(1); m.setUTCHours(0, 0, 0, 0); const { count } = await supabase.from("usage_log").select("id", { count: "exact", head: true }).eq("workspace_id", ws!).eq("kind", "ai").gt("created_at", m.toISOString()); return count ?? 0; } });
@@ -228,7 +231,7 @@ function App({ userId, email }: { userId: string; email: string }) {
         </section>}
 
         {tab === "Agente" && <AgentPanel workspaceId={ws} isOwner={isOwner} existing={new Set(crm.map(l=>l.sourceId))} onReview={c=>setSelected(bySource.get(c.sourceId)??companyToLead(c))}/>}
-        {tab === "Comercial" && <SalesPanel crm={crm} metrics={metrics} insights={insights} workspaceId={ws} />}
+        {tab === "Comercial" && <><CatalogPanel workspaceId={ws} isOwner={isOwner} catalog={catalogQ.data} onSaved={()=>void catalogQ.refetch()}/><AlertsPanel crm={crm} onReview={setSelected}/><SalesPanel crm={crm} metrics={metrics} insights={insights} workspaceId={ws} /></>}
         {tab === "Visão geral" && <section className="grid lg:grid-cols-2 gap-5">
           <div className="bg-[#101d30] border border-slate-800 rounded-xl p-6"><h2 className="font-semibold mb-5">Funil de vendas</h2>{STAGES.map(s => { const n = crm.filter(l => l.stage === s).length; return <div key={s} className="mb-4"><div className="flex justify-between text-sm mb-2"><span>{s}</span><span>{n}</span></div><div className="bg-slate-800 rounded h-2"><div className="h-2 bg-blue-500 rounded" style={{ width: (100 * n / Math.max(1, crm.length)) + "%" }} /></div></div>; })}</div>
           <div className="bg-[#101d30] border border-slate-800 rounded-xl p-6 text-sm space-y-3"><h2 className="font-semibold mb-2">Resumo</h2>
@@ -263,11 +266,11 @@ function App({ userId, email }: { userId: string; email: string }) {
         <footer className="mt-6 text-xs text-slate-500">Dados: <a className="underline" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© OpenStreetMap contributors</a> (ODbL). Cobertura variável. Score heurístico de oportunidade, não probabilidade de compra. Contato apenas individual, após revisão humana; respeite “Sem interesse”.</footer>
       </main>
     </div>
-    {selected && <Drawer key={selected.sourceId} lead={bySource.get(selected.sourceId) ?? selected} saved={bySource.has(selected.sourceId)} local={useLocal} members={members} recommended={recommendedApproach(crm, selected.category)} onClose={() => setSelected(null)} onSave={l => saveMut.mutate(l)} onUpdate={updateLead} analyze={async id => { const a = await analyze({ data: { leadId: id } }); void qc.invalidateQueries({ queryKey: ["leads", ws] }); void qc.invalidateQueries({ queryKey: ["usage", ws] }); void qc.invalidateQueries({ queryKey: ["events", id] }); return a; }} />}
+    {selected && <Drawer key={selected.sourceId} lead={bySource.get(selected.sourceId) ?? selected} saved={bySource.has(selected.sourceId)} local={useLocal} members={members} catalog={catalogQ.data??[]} recommended={recommendedApproach(crm, selected.category)} onClose={() => setSelected(null)} onSave={l => saveMut.mutate(l)} onUpdate={updateLead} analyze={async id => { const a = await analyze({ data: { leadId: id } }); void qc.invalidateQueries({ queryKey: ["leads", ws] }); void qc.invalidateQueries({ queryKey: ["usage", ws] }); void qc.invalidateQueries({ queryKey: ["events", id] }); return a; }} />}
   </div>;
 }
 
-function Drawer({ lead, saved, local, members, recommended, onClose, onSave, onUpdate, analyze }: { lead: Lead; saved: boolean; local: boolean; members: Member[]; recommended: Approach | null; onClose: () => void; onSave: (l: Lead) => void; onUpdate: (l: Lead, p: Partial<Lead>, detail?: string) => Promise<void>; analyze: (id: string) => Promise<Analysis> }) {
+function Drawer({ lead, saved, local, members, catalog, recommended, onClose, onSave, onUpdate, analyze }: { lead: Lead; saved: boolean; local: boolean; members: Member[]; catalog:Catalog; recommended: Approach | null; onClose: () => void; onSave: (l: Lead) => void; onUpdate: (l: Lead, p: Partial<Lead>, detail?: string) => Promise<void>; analyze: (id: string) => Promise<Analysis> }) {
   const [note, setNote] = useState(lead.note); const [site, setSite] = useState(lead.website);
   const [analysis, setAnalysis] = useState<Analysis>(lead.analysis ?? deterministicAnalysis(lead));
   const [draft, setDraft] = useState(analysis.mensagem);
@@ -313,7 +316,7 @@ function Drawer({ lead, saved, local, members, recommended, onClose, onSave, onU
     {saved && <div className="mt-5 rounded-xl border border-slate-700 p-4 text-sm space-y-3"><h3 className="font-semibold">Atendimento comercial assistido</h3><p className="text-xs text-slate-400">Cole somente a mensagem comercial que você escolheu. O texto fica nesta tela, não é enviado à IA externa nem salvo automaticamente. Não cole conversas pessoais.</p><textarea aria-label="Mensagem comercial recebida" maxLength={4000} rows={3} className={input} value={commercialMessage} onChange={e=>setCommercialMessage(e.target.value)} placeholder="Mensagem recebida do cliente"/>
     {suggestion && <div className="space-y-2"><p className="text-blue-300">Etapa sugerida: {suggestion.next}</p><p>{suggestion.intent==="optout"?"Não responda; registre a recusa.":suggestion.reply}</p>{suggestion.intent!=="optout"&&canContact(lead.stage)&&<button className="text-blue-300" onClick={()=>setDraft(suggestion.reply)}>Usar resposta no rascunho</button>}{(suggestion.intent==="optout"||canContact(lead.stage))&&<button className="block text-blue-300" onClick={async()=>{try{const patch:Partial<Lead>={stage:suggestion.next};if(suggestion.intent==="optout"){patch.note=setAutoAuthorization(note,wa??"",false);setNote(patch.note);setDraft("");}await onUpdate(lead,patch,"Etapa confirmada pela equipe após resposta comercial");setCommercialMessage("");setMsg("Etapa registrada.");}catch{setMsg("Não foi possível registrar a etapa.");}}}>Confirmar etapa sugerida</button>}</div>}
     {lead.stage==="Sem interesse"&&<label className="block">Motivo de perda<select className={input} value={LOSS_REASONS.find(x=>note.split("\n").includes("Motivo de perda: "+x))??""} onChange={async e=>{try{const n=recordLossReason(note,e.target.value);if(n.length>5000)throw Error();setNote(n);await onUpdate(lead,{note:n},"Motivo de perda registrado");}catch{setMsg("Falha ao salvar motivo.");}}}><option value="">Não informado</option>{LOSS_REASONS.map(x=><option key={x}>{x}</option>)}</select></label>}
-    {canContact(lead.stage)&&<details><summary className="cursor-pointer text-blue-300">Preparar proposta comercial</summary>{([["Escopo",scope,setScope],["Investimento",price,setPrice],["Prazo",deadline,setDeadline]] as const).map(([label,value,set])=><label className="block mt-2" key={label}>{label}<input className={input} value={value} onChange={e=>set(e.target.value)}/></label>)}<button disabled={!proposal} className="mt-3 text-blue-300 disabled:opacity-50" onClick={()=>setDraft(proposal)}>Usar proposta no rascunho</button></details>}
+    {canContact(lead.stage)&&<details><summary className="cursor-pointer text-blue-300">Preparar proposta comercial</summary>{catalog.length>0&&<label className="block mt-3">Pacote aprovado pela equipe<select className={input} defaultValue="" onChange={e=>{if(!e.target.value)return;const p=catalog[Number(e.target.value)];if(p){const q=packageQuote(p);setScope(q.scope);setPrice(q.price);setDeadline(q.deadline);}}}><option value="">Selecionar pacote</option>{catalog.map((p,i)=><option key={i} value={i}>{p.name} · {formatPrice(p.priceCents)}</option>)}</select></label>}{([["Escopo",scope,setScope],["Investimento",price,setPrice],["Prazo",deadline,setDeadline]] as const).map(([label,value,set])=><label className="block mt-2" key={label}>{label}<input className={input} value={value} onChange={e=>set(e.target.value)}/></label>)}<button disabled={!proposal} className="mt-3 text-blue-300 disabled:opacity-50" onClick={()=>setDraft(proposal)}>Usar proposta no rascunho</button></details>}
     </div>}
     <div className="mt-4 text-sm">Rascunho de mensagem (revise antes de enviar)</div>{recommended&&<p className="text-xs text-blue-300 mt-2">Modelo sugerido pelo histórico: {recommended}. Resultados passados não garantem novas vendas.</p>}
     <div className="flex flex-wrap gap-2 mt-2"><select aria-label="Modelo de abordagem" value={approachModel} onChange={e=>setApproachModel(e.target.value as Approach)} className={small}>{APPROACHES.map(a=><option key={a}>{a}</option>)}</select><button className="text-xs text-blue-300" onClick={()=>setDraft(approachDraft(lead.name,approachModel))}>Usar modelo</button>{saved&&canContact(lead.stage)&&<button className="text-xs text-blue-300" onClick={async()=>{const n=[...note.split("\n").filter(line=>!line.startsWith("Abordagem registrada: ")), "Abordagem registrada: "+approachModel].join("\n").trim();if(n.length>5000){setMsg("Observações excedem o limite de 5000 caracteres.");return;}setNote(n);await onUpdate(lead,{note:n},"Modelo de abordagem registrado: "+approachModel);}}>Registrar modelo utilizado</button>}</div>
@@ -384,4 +387,31 @@ function AgentPanel({workspaceId,isOwner,existing,onReview}:{workspaceId:string|
       {pending.map(c=><div key={c.sourceId} className="border-t border-slate-800 py-3 mt-2 flex gap-3 justify-between"><div><p className="font-medium text-sm">{c.name}</p><p className="text-xs text-slate-400">Site não informado na fonte · conferir manualmente</p></div><button onClick={()=>onReview(c)} className="text-blue-300 text-sm">Revisar</button></div>)}</>}
     </div>
   </section>;
+}
+
+function CatalogPanel({workspaceId,isOwner,catalog,onSaved}:{workspaceId:string|null;isOwner:boolean;catalog:Catalog|undefined;onSaved:()=>void}){
+  const save=useServerFn(saveCatalog);
+  const [rows,setRows]=useState<Catalog>([]);
+  const [editing,setEditing]=useState(false);
+  const [busy,setBusy]=useState(false);
+  const [message,setMessage]=useState("");
+  async function commit(){
+    if(!workspaceId||!isOwner||busy)return;
+    const v=catalogSchema.safeParse(rows);
+    if(!v.success){setMessage("Preencha nome, escopo, valores positivos, preço mínimo não superior ao anunciado e prazo válido em todos os pacotes.");return;}
+    setBusy(true);setMessage("");
+    try{await save({data:{workspaceId,packages:v.data}});setEditing(false);setMessage("Catálogo salvo.");onSaved();}catch{setMessage("Não foi possível salvar o catálogo.");}finally{setBusy(false);}
+  }
+  return <section className="bg-[#101d30] border border-slate-800 rounded-xl p-5 mb-5 space-y-3">
+    <h2 className="font-semibold">Pacotes e preços da Vorzeli</h2>
+    <p className="text-sm text-slate-400">Valores são definidos pela equipe; propostas continuam exigindo aprovação humana. Nenhuma cobrança ou contratação automática.</p>
+    {!editing&&<>{catalog===undefined?<p className="text-sm text-slate-400">Catálogo ainda não carregado.</p>:catalog.length===0?<p className="text-sm text-slate-400">Nenhum pacote aprovado. Cadastre seus preços reais.</p>:catalog.map((p,i)=><div className="border-t border-slate-700 pt-3" key={i}><p className="font-medium">{p.name} · {formatPrice(p.priceCents)}</p><p className="text-xs text-slate-400">{p.scope} · {p.days} dias · mínimo interno: {formatPrice(p.minimumCents)}</p></div>)}{isOwner&&catalog!==undefined&&<button className="text-blue-300 text-sm" onClick={()=>{setRows(catalog.map(p=>({...p})));setEditing(true);setMessage("");}}>Editar catálogo</button>}</>}
+    {editing&&<><fieldset disabled={busy} className="space-y-3">{rows.map((p,i)=><div key={i} className="border border-slate-700 rounded-lg p-3"><label className="block text-sm">Pacote<input className={input} value={p.name} maxLength={80} onChange={e=>setRows(old=>old.map((x,j)=>j===i?{...x,name:e.target.value}:x))}/></label><label className="block text-sm mt-2">Escopo<textarea className={input} maxLength={500} value={p.scope} onChange={e=>setRows(old=>old.map((x,j)=>j===i?{...x,scope:e.target.value}:x))}/></label>{([["Preço (R$)","priceCents",100],["Preço mínimo interno (R$)","minimumCents",100],["Prazo (dias)","days",1]] as const).map(([label,key,factor])=><label key={key} className="block text-sm mt-2">{label}<input className={input} type="number" min="0" step={factor===100?"0.01":"1"} value={p[key]/factor} onChange={e=>setRows(old=>old.map((x,j)=>j===i?{...x,[key]:Math.round(Number(e.target.value)*factor)}:x))}/></label>)}<button className="text-red-300 text-sm mt-3" onClick={()=>setRows(old=>old.filter((_,j)=>j!==i))}>Remover pacote</button></div>)}<button disabled={rows.length>=12} className="text-blue-300 text-sm" onClick={()=>setRows(old=>[...old,{name:"",scope:"",priceCents:0,minimumCents:0,days:7}])}>+ Adicionar pacote</button></fieldset><div className="flex gap-3"><button disabled={busy} className="bg-blue-600 rounded px-3 py-2 text-sm" onClick={()=>void commit()}>Salvar catálogo</button><button disabled={busy} className="text-sm" onClick={()=>setEditing(false)}>Cancelar</button></div></>}
+    <p role="status" className="text-sm text-blue-300">{message}</p>
+  </section>;
+}
+function AlertsPanel({crm,onReview}:{crm:Lead[];onReview:(l:Lead)=>void}){
+  const {due,proposals}=pendingAlerts(crm);
+  const unique=[...new Map([...due,...proposals].map(l=>[l.id,l])).values()];
+  return <section className="bg-[#101d30] border border-slate-800 rounded-xl p-5 mb-5"><h2 className="font-semibold">Alertas da equipe</h2><p className="text-sm text-slate-400 mt-2">{due.length} lembretes vencidos · {proposals.length} propostas para acompanhar.</p>{unique.slice(0,20).map(l=><div key={l.id} className="flex justify-between border-t border-slate-800 py-2 mt-2 text-sm"><span>{l.name} · {l.stage}</span><button className="text-blue-300" onClick={()=>onReview(l)}>Revisar</button></div>)}{!unique.length&&<p className="text-xs text-slate-400 mt-2">Nenhuma ação pendente registrada. Alertas internos, sem notificações externas.</p>}</section>;
 }

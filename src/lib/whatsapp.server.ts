@@ -59,6 +59,7 @@ async function processMessage(m: Incoming) {
   const matches = (rows.data??[]).filter(l=>whatsappLink(l.whatsapp)===m.from);
   if (matches.length!==1) return;
   const lead=matches[0];
+  if (!lead) return;
   const authorizedAt=autoAuthorization(lead.note,m.from);
   if(authorizedAt===null || timestamp<authorizedAt || lead.stage==="Sem interesse" || lead.stage==="Fechado") return;
   if (!await claim(ws+"|event|"+m.id)) return;

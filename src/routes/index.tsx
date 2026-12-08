@@ -7,7 +7,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Radar, Search, LayoutDashboard, Users, Download, ExternalLink, Sparkles, Globe, Plus, Target, CheckCircle2, LogOut, HardDrive, UserPlus, Bell } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
-import { analyzeLead, bootstrapOwner, getBootstrapStatus, inviteMember, searchCompanies, getWhatsAppStatus, type SearchResult } from "@/lib/radar.functions";
+import { analyzeLead, bootstrapOwner, getBootstrapStatus, inviteMember, searchCompanies, getWhatsAppStatus, getAgentStatus, configureAgent, runAgentNow, type SearchResult } from "@/lib/radar.functions";
 import { CATEGORIES, STAGES, UFS, WEBSITE_LABEL, canContact, deterministicAnalysis, score, scoreBreakdown, websiteStatus, whatsappLink, type Analysis, type Company, type WebsiteStatus } from "@/lib/rules";
 
 export const Route = createFileRoute("/")({
@@ -183,7 +183,7 @@ function App({ userId, email }: { userId: string; email: string }) {
     <div className="flex min-h-screen flex-col md:flex-row">
       <aside className="md:w-60 shrink-0 border-b md:border-b-0 md:border-r border-slate-800 bg-[#0d1727] p-5">
         <div className="flex items-center gap-3 mb-6 md:mb-10"><div className="rounded-xl bg-blue-600 p-2"><Radar size={25} /></div><div className="text-xl font-bold tracking-tight">vorzeli<span className="text-blue-400">.</span><div className="text-[10px] uppercase tracking-[.3em] text-slate-400">Digital / Radar</div></div></div>
-        <nav className="flex md:flex-col gap-2 overflow-x-auto">{([["Radar", Search], ["CRM", Users], ["Visão geral", LayoutDashboard], ["Equipe", UserPlus], ["Comercial", Sparkles]] as const).map(([label, I]) => <button key={label} onClick={() => {setTab(label);setSelected(null);}} className={"flex shrink-0 items-center gap-3 rounded-lg px-3 py-3 text-sm text-left " + (tab === label ? "bg-blue-600/20 text-blue-300" : "text-slate-400 hover:bg-slate-800")}><I size={18} />{label}</button>)}</nav>
+        <nav className="flex md:flex-col gap-2 overflow-x-auto">{([["Radar", Search], ["CRM", Users], ["Visão geral", LayoutDashboard], ["Equipe", UserPlus], ["Comercial", Sparkles], ["Agente", Radar]] as const).map(([label, I]) => <button key={label} onClick={() => {setTab(label);setSelected(null);}} className={"flex shrink-0 items-center gap-3 rounded-lg px-3 py-3 text-sm text-left " + (tab === label ? "bg-blue-600/20 text-blue-300" : "text-slate-400 hover:bg-slate-800")}><I size={18} />{label}</button>)}</nav>
         <div className="mt-8 space-y-3 text-xs text-slate-400">
           <div className="truncate">{email}</div>
           <div>{useLocal ? "● CRM local (somente este navegador)" : "● CRM sincronizado: " + (mq.data?.workspaces?.name ?? "")}</div>
@@ -192,7 +192,7 @@ function App({ userId, email }: { userId: string; email: string }) {
         </div>
       </aside>
       <main className="min-w-0 flex-1 p-5 md:p-10 max-w-[1500px]">
-        <header className="mb-8"><div className="text-xs text-blue-400 uppercase tracking-[.2em]">Inteligência comercial</div><h1 className="text-3xl font-semibold mt-2">{tab === "Radar" ? "Encontre sua próxima venda" : tab === "CRM" ? "Pipeline comercial" : tab === "Equipe" ? "Equipe do workspace" : tab === "Comercial" ? "Inteligência de vendas" : "Visão geral"}</h1></header>
+        <header className="mb-8"><div className="text-xs text-blue-400 uppercase tracking-[.2em]">Inteligência comercial</div><h1 className="text-3xl font-semibold mt-2">{tab === "Radar" ? "Encontre sua próxima venda" : tab === "CRM" ? "Pipeline comercial" : tab === "Equipe" ? "Equipe do workspace" : tab === "Comercial" ? "Inteligência de vendas" : tab === "Agente" ? "Agente de pesquisa" : "Visão geral"}</h1></header>
         {(mq.isError || leadsQ.isError || membersQ.isError) && <p role="alert" className="mb-4 text-sm text-amber-300">Falha ao sincronizar dados. Recarregue a página antes de editar ou interpretar os indicadores.</p>}
         {cloudOff && <div className="mb-5 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-amber-200">Sem workspace autorizado ou falha de conexão. A busca e o CRM exigem um convite válido.</div>}
         {ws && !useLocal && localLeads.length > 0 && <div className="mb-5 rounded-xl border border-blue-500/40 bg-blue-500/10 p-4 text-sm flex flex-wrap gap-3 items-center"><span>Há {localLeads.length} leads no CRM local deste navegador.</span><button onClick={() => void migrate()} className="bg-blue-600 rounded-lg px-3 py-1.5">Migrar para o CRM sincronizado</button><span className="text-xs text-slate-400">Opcional; duplicados pela mesma fonte são ignorados.</span></div>}
@@ -227,6 +227,7 @@ function App({ userId, email }: { userId: string; email: string }) {
           </>}
         </section>}
 
+        {tab === "Agente" && <AgentPanel workspaceId={ws} isOwner={isOwner} existing={new Set(crm.map(l=>l.sourceId))} onReview={c=>setSelected(bySource.get(c.sourceId)??companyToLead(c))}/>}
         {tab === "Comercial" && <SalesPanel crm={crm} metrics={metrics} insights={insights} workspaceId={ws} />}
         {tab === "Visão geral" && <section className="grid lg:grid-cols-2 gap-5">
           <div className="bg-[#101d30] border border-slate-800 rounded-xl p-6"><h2 className="font-semibold mb-5">Funil de vendas</h2>{STAGES.map(s => { const n = crm.filter(l => l.stage === s).length; return <div key={s} className="mb-4"><div className="flex justify-between text-sm mb-2"><span>{s}</span><span>{n}</span></div><div className="bg-slate-800 rounded h-2"><div className="h-2 bg-blue-500 rounded" style={{ width: (100 * n / Math.max(1, crm.length)) + "%" }} /></div></div>; })}</div>
@@ -349,5 +350,38 @@ function SalesPanel({crm, metrics, insights, workspaceId}: {crm: Lead[]; metrics
     <div className="bg-[#101d30] border border-slate-800 rounded-xl p-5"><h2 className="font-semibold mb-3">Por que perdemos negócios?</h2>{lossInsights(crm).map(x=><div className="flex justify-between border-t border-slate-800 py-2 text-sm" key={x.reason}><span>{x.reason}</span><span>{x.count}</span></div>)}<p className="text-xs text-slate-400 mt-3">Somente motivos confirmados e registrados pela equipe. Ausência de resposta não é perda.</p></div><div className="grid lg:grid-cols-2 gap-5"><div className="bg-[#101d30] border border-slate-800 rounded-xl p-5"><h2 className="font-semibold mb-3">Assistente de atendimento</h2><p className="text-xs text-slate-400">Simulador por regras, para respostas a clientes que iniciaram ou autorizaram contato. WhatsApp ainda não conectado.</p><textarea className={input} rows={4} placeholder="Cole a mensagem recebida do cliente" value={incoming} onChange={e=>setIncoming(e.target.value)}/>{reply&&<div className="mt-3 space-y-2 text-sm"><p className="text-blue-300">Etapa sugerida: {reply.next}</p><p>{reply.intent==="optout"?"Não enviar mensagens. Registrar recusa no CRM.":reply.reply}</p></div>}</div>
     <div className="bg-[#101d30] border border-slate-800 rounded-xl p-5"><h2 className="font-semibold mb-3">Proposta para revisão</h2><p className="text-xs text-slate-400">Valores e prazos são definidos pela equipe. Nenhum contrato é aprovado automaticamente.</p>{([[ "Escopo",scope,setScope],["Investimento",price,setPrice],["Prazo",deadline,setDeadline]] as const).map(([label,value,set])=><label key={label} className="text-sm block mt-3">{label}<input value={value} onChange={e=>set(e.target.value)} className={input}/></label>)}{proposal&&<textarea readOnly rows={7} className={input} value={proposal}/>}</div></div>
     <div className="bg-[#101d30] border border-slate-800 rounded-xl p-5"><h2 className="font-semibold">WhatsApp Business · diagnóstico</h2><p className="text-sm text-slate-400 mt-2">{waStatus.isLoading?"Consultando configuração…":waStatus.isError?"Não foi possível conferir a configuração.":waStatus.data?.automatic?"Envio habilitado na configuração; entrega ainda exige teste.":"Envio automático bloqueado."}</p><div className="mt-4 space-y-2 text-sm">{([["Webhook configurado",waStatus.data?.receiver],["Credenciais de envio configuradas",waStatus.data?.sender],["Número exclusivamente comercial",waStatus.data?.dedicated],["Respostas automáticas habilitadas",waStatus.data?.automatic]] as const).map(([label,value])=><div key={label} className="flex justify-between gap-3"><span>{label}</span><span className={value?"text-emerald-300":"text-slate-400"}>{value?"Sim":"Não confirmado"}</span></div>)}</div><p className="text-xs text-amber-200 mt-4">Número compartilhado com conversas pessoais: processamento automático bloqueado. A API não garante identificação de conversas arquivadas. Para ativar, use número exclusivamente comercial e autorização individual de clientes.</p><button disabled={!workspaceId||waStatus.isFetching} onClick={()=>void waStatus.refetch()} className="mt-3 border border-slate-700 rounded-lg px-3 py-2 text-sm">Verificar configuração</button></div>
+  </section>;
+}
+
+function AgentPanel({workspaceId,isOwner,existing,onReview}:{workspaceId:string|null;isOwner:boolean;existing:Set<string>;onReview:(company:Company)=>void}){
+  const statusFn=useServerFn(getAgentStatus), configure=useServerFn(configureAgent), run=useServerFn(runAgentNow);
+  const q=useQuery({queryKey:["agent",workspaceId],enabled:!!workspaceId,queryFn:()=>statusFn({data:{workspaceId:workspaceId!}}),refetchOnWindowFocus:true});
+  const [token,setToken]=useState(""); const [busy,setBusy]=useState(false);const [message,setMessage]=useState("");
+  const report=q.data?.report;
+  const pending=report?.companies.filter(c=>!existing.has(c.sourceId))??[];
+  async function command(action:"enable"|"disable"|"run"){
+    if(!workspaceId||busy||!isOwner)return;
+    setBusy(true);setMessage("");setToken("");
+    try{
+      if(action==="run"){const result=await run({data:{workspaceId}});setMessage(result.state==="already_run"?"A pesquisa de hoje já foi reservada. Confira o relatório.":result.state==="failed"?"A fonte falhou; confira o relatório.":"Pesquisa registrada.");}
+      else{const result=await configure({data:{workspaceId,enabled:action==="enable"}});setToken(result.token??"");setMessage(action==="enable"?"Credencial criada. O agendamento ainda depende da configuração do GitHub.":"Credencial revogada; chamadas externas bloqueadas.");}
+      await q.refetch();
+    }catch{setMessage("Não foi possível concluir. Confira a conexão e permissões.");}finally{setBusy(false);}
+  }
+  return <section className="space-y-5">
+    <div className="bg-[#101d30] border border-slate-800 rounded-xl p-5 space-y-3">
+      <h2 className="font-semibold">Pesquisa automática em nuvem</h2>
+      <p className="text-sm text-slate-400">Uma consulta diária em rotação de cidades e segmentos, até 20 oportunidades sem site informado na fonte, para revisão humana. Não envia mensagens nem contrata serviços. O agendamento externo exige configuração e uma URL estável.</p>
+      <p className="text-sm">Credencial: {q.isLoading?"Consultando…":q.isError?"Não foi possível verificar":q.data?.enabled?"Criada (agendamento não confirmado)":"Desativada"}</p>
+      {isOwner&&<div className="flex flex-wrap gap-2"><button disabled={busy} onClick={()=>void command("run")} className="bg-blue-600 rounded-lg px-3 py-2 text-sm disabled:opacity-50">Pesquisar hoje</button><button disabled={busy} onClick={()=>void command("enable")} className="border border-slate-700 rounded-lg px-3 py-2 text-sm disabled:opacity-50">{q.data?.enabled?"Gerar nova credencial (revoga anterior)":"Gerar credencial de agendamento"}</button><button disabled={busy||!q.data?.enabled} onClick={()=>void command("disable")} className="border border-slate-700 rounded-lg px-3 py-2 text-sm disabled:opacity-50">Desativar agendamento</button></div>}
+      {token&&<div className="border border-amber-500/50 p-3 rounded-lg space-y-2"><p className="text-sm text-amber-200">Copie a credencial uma única vez para o segredo VORZELI_AGENT_TOKEN em GitHub Actions. Não compartilhe no chat nem registre no código.</p><input readOnly aria-label="Credencial de agendamento" className={input} value={token}/><button className="text-blue-300 text-sm" onClick={async()=>{try{await navigator.clipboard.writeText(token);setToken("");setMessage("Credencial copiada. Configure o segredo no GitHub.");}catch{setMessage("Copie manualmente.");}}}>Copiar e ocultar</button></div>}
+      {isOwner&&workspaceId&&<details className="text-sm"><summary className="cursor-pointer text-blue-300">Configurar GitHub Actions</summary><p className="mt-2 text-slate-400">Em Settings → Secrets and variables → Actions, crie o segredo indicado acima e as variáveis VORZELI_AGENT_WORKSPACE (valor abaixo), VORZELI_AGENT_URL (URL HTTPS estável do site seguida de /api/agent/research) e VORZELI_AGENT_ENABLED = true. Só habilite se a conta estiver dentro da cota gratuita; configure limite de gastos no GitHub. Depois execute o workflow Pesquisa diária manualmente para validar.</p><input readOnly aria-label="ID do workspace" className={input} value={workspaceId}/><a className="text-blue-300 inline-block mt-2" target="_blank" rel="noreferrer" href="https://github.com/heitormoreira394-lang/vorzeli-top-one/settings/secrets/actions">Abrir configurações do GitHub</a></details>}
+      <p role="status" className="text-sm text-blue-300">{message}</p>
+    </div>
+    <div className="bg-[#101d30] border border-slate-800 rounded-xl p-5">
+      <h2 className="font-semibold mb-3">Último relatório</h2>
+      {!report?<p className="text-sm text-slate-400">Nenhum relatório registrado.</p>:<><p className="text-sm">{report.day} · {report.city} – {report.uf} · {report.category} · {report.status==="ok"?"Concluído":report.status==="partial"?"Parcial":"Falhou"}</p><p className="text-xs text-slate-400 mt-2">{report.found} na fonte · {pending.length} para revisar · {report.source||"Sem fonte"} · {fmt(report.fetchedAt)}</p>{report.warning&&<p className="text-sm text-amber-300 mt-2">{report.warning}</p>}
+      {pending.map(c=><div key={c.sourceId} className="border-t border-slate-800 py-3 mt-2 flex gap-3 justify-between"><div><p className="font-medium text-sm">{c.name}</p><p className="text-xs text-slate-400">Site não informado na fonte · conferir manualmente</p></div><button onClick={()=>onReview(c)} className="text-blue-300 text-sm">Revisar</button></div>)}</>}
+    </div>
   </section>;
 }

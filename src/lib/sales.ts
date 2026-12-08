@@ -52,3 +52,21 @@ export function approachInsights(items: { approach: Approach; outcome: ApproachO
     return { approach, wins, losses: rows.length-wins, total: rows.length, adjusted: (wins+1)/(rows.length+2), enough: rows.length>=10 };
   }).sort((a,b)=>Number(b.enough)-Number(a.enough)||b.adjusted-a.adjusted||b.total-a.total);
 }
+
+const AUTO_PREFIX = "VORZELI_ATENDIMENTO_AUTORIZADO: ";
+export function autoAuthorization(note: string, number: string, now = Date.now()): number | null {
+  const lines = note.split("\n").filter(l=>l.startsWith(AUTO_PREFIX));
+  if(lines.length!==1) return null;
+  const parts=lines[0].slice(AUTO_PREFIX.length).split("|");
+  if(parts.length!==2 || parts[0]!==number || !/^\d{12,15}$/.test(number)) return null;
+  const date=Date.parse(parts[1]);
+  return Number.isFinite(date) && date<=now ? date : null;
+}
+export function setAutoAuthorization(note: string, number: string, enabled: boolean): string {
+  const clean=note.split("\n").filter(l=>!l.startsWith(AUTO_PREFIX)).join("\n").trim();
+  if(!enabled) return clean;
+  if(!/^\d{12,15}$/.test(number)) throw new Error("WhatsApp inválido.");
+  const result=[clean,AUTO_PREFIX+number+"|"+new Date().toISOString()].filter(Boolean).join("\n");
+  if(result.length>5000)throw new Error("Observações excedem o limite.");
+  return result;
+}

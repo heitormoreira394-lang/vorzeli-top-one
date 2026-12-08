@@ -50,8 +50,21 @@ jobs:
           [[ "$AGENT_URL" =~ ^https://[a-zA-Z0-9.-]+/api/agent/research$ ]]
           [[ "$AGENT_WORKSPACE" =~ ^[a-fA-F0-9-]{36}$ ]]
           [[ "$AGENT_TOKEN" =~ ^[a-f0-9]{64}$ ]]
-          curl --silent --show-error --fail --max-time 120 --proto '=https' \
+          BODY=$(mktemp)
+          trap 'rm -f "$BODY"' EXIT
+          CODE=$(curl --silent --show-error --max-time 120 --proto '=https' \
+            --output "$BODY" --write-out '%{http_code}' \
             --request POST \
             --header "Authorization: Bearer $AGENT_TOKEN" \
             --header "X-Vorzeli-Workspace: $AGENT_WORKSPACE" \
-            "$AGENT_URL"
+            "$AGENT_URL")
+          echo "HTTP: $CODE"
+          if [[ "$CODE" != "200" ]]; then
+            echo "::error::Falha HTTP do agente. Consulte a aba Agente do Radar."
+            exit 1
+          fi
+          if ! jq -e '.state == "ok" or .state == "partial" or .state == "already_run"' "$BODY" >/dev/null 2>&1; then
+            echo "::error::Resposta inesperada do agente."
+            exit 1
+          fi
+          jq '{state,day,found,review}' "$BODY"

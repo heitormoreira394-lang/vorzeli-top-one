@@ -58,6 +58,10 @@ export default {
         const {agentEndpoint}=await import("./lib/agent.server");
         return await agentEndpoint(request);
       }
+      if (new URL(request.url).pathname.startsWith("/atendimento/")) {
+        const {inquiryEndpoint}=await import("./lib/inquiry.server");
+        return await inquiryEndpoint(request);
+      }
       const handler = await getServerEntry();
       const response = await handler.fetch(request, env, ctx);
       return await normalizeCatastrophicSsrResponse(response);

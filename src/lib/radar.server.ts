@@ -1,10 +1,11 @@
 import { GatewayError, PaymentRequiredError, RateLimitError, PermissionDeniedError, streamChatCompletion } from "@lovable.dev/ai-gateway";
 import { analysisSchema, deterministicAnalysis, type Analysis, type Evidence } from "./rules";
 
-const ENDPOINTS = ["https://overpass-api.de/api/interpreter", "https://overpass.private.coffee/api/interpreter"];
+const ENDPOINTS = ["https://ovp.dresel.systems/api-sa/interpreter", "https://overpass.private.coffee/api/interpreter", "https://overpass-api.de/api/interpreter"];
 
 export async function fetchOverpass(query: string): Promise<{ elements: { type: string; id: number; tags?: Record<string, string> }[]; endpoint: string }> {
   let last = "";
+  const failures: string[] = [];
   for (const endpoint of ENDPOINTS) {
     try {
       const res = await fetch(endpoint, {
@@ -13,6 +14,7 @@ export async function fetchOverpass(query: string): Promise<{ elements: { type: 
         body: new URLSearchParams({ data: query }),
         signal: AbortSignal.timeout(30000),
       });
+      if (res.status === 429) throw new Error("HTTP 429");
       if (!res.ok) throw new Error("HTTP " + res.status);
       const payload = (await res.json()) as { elements?: unknown; remark?: string };
       if (!Array.isArray(payload.elements) || payload.remark) throw new Error("resposta incompleta " + (payload.remark ?? ""));
@@ -20,9 +22,11 @@ export async function fetchOverpass(query: string): Promise<{ elements: { type: 
     } catch (e) {
       last = e instanceof Error ? e.message : String(e);
       console.error("[overpass]", endpoint, last);
+      failures.push(new URL(endpoint).host + ": " + (last.startsWith("HTTP ") ? last : /timeout|abort/i.test(last) ? "tempo limite" : "falha de resposta"));
+      if (last === "HTTP 429") break;
     }
   }
-  throw new Error("As fontes públicas do OpenStreetMap estão indisponíveis agora. Tente novamente em alguns minutos; nenhum dado foi inventado.");
+  throw new Error("A consulta ao OpenStreetMap falhou. Aguarde antes de repetir. Diagnóstico: " + failures.join("; ") + " . Nenhum dado foi inventado.");
 }
 
 export const AI_MODEL = "google/gemini-3.1-flash-lite";

@@ -21,7 +21,7 @@ function equal(a: string, b: string) {
   for (let i=0;i<a.length;i++) diff |= a.charCodeAt(i)^b.charCodeAt(i);
   return diff===0;
 }
-async function verified(body: Uint8Array, signature: string) {
+async function verified(body: ArrayBuffer, signature: string) {
   if (!/^sha256=[a-f0-9]{64}$/.test(signature)) return false;
   const key = await crypto.subtle.importKey("raw", encoder.encode(env("WA_APP_SECRET")), {name:"HMAC",hash:"SHA-256"}, false, ["sign"]);
   const actual = hex(new Uint8Array(await crypto.subtle.sign("HMAC", key, body)));
@@ -100,7 +100,7 @@ export async function whatsappWebhook(request: Request): Promise<Response> {
   if(request.method!=="POST") return respond("Method not allowed",405);
   const length=Number(request.headers.get("content-length")??0);
   if(length>1_000_000) return respond("Payload too large",413);
-  const body=new Uint8Array(await request.arrayBuffer());
+  const body=await request.arrayBuffer();
   if(body.byteLength>1_000_000) return respond("Payload too large",413);
   if(!await verified(body,request.headers.get("x-hub-signature-256")??"")) return respond("Forbidden",403);
   let payload: Payload;

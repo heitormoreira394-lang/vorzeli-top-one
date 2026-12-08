@@ -150,3 +150,28 @@ export const getWhatsAppStatus = createServerFn({ method: "POST" })
     if (!configuredForWorkspace) return { receiver: false, sender: false, dedicated: false, automatic: false, path: c.path };
     return c;
   });
+
+export const getAgentStatus = createServerFn({method:"POST"})
+  .middleware([requireSupabaseAuth])
+  .inputValidator(d=>z.object({workspaceId:z.string().uuid()}).parse(d))
+  .handler(async ({data,context})=>{
+    await requireMember(context.supabase,data.workspaceId,context.userId);
+    const {agentStatus}=await import("./agent.server");
+    return agentStatus(data.workspaceId);
+  });
+export const configureAgent = createServerFn({method:"POST"})
+  .middleware([requireSupabaseAuth])
+  .inputValidator(d=>z.object({workspaceId:z.string().uuid(),enabled:z.boolean()}).parse(d))
+  .handler(async ({data,context})=>{
+    if(await requireMember(context.supabase,data.workspaceId,context.userId)!=="owner")throw Error("Somente o proprietário.");
+    const {rotateAgentToken}=await import("./agent.server");
+    return {token:await rotateAgentToken(data.workspaceId,data.enabled)};
+  });
+export const runAgentNow = createServerFn({method:"POST"})
+  .middleware([requireSupabaseAuth])
+  .inputValidator(d=>z.object({workspaceId:z.string().uuid()}).parse(d))
+  .handler(async ({data,context})=>{
+    if(await requireMember(context.supabase,data.workspaceId,context.userId)!=="owner")throw Error("Somente o proprietário.");
+    const {runDailyResearch}=await import("./agent.server");
+    return runDailyResearch(data.workspaceId);
+  });

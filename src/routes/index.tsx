@@ -1,4 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { mergeResearch, csvCell } from "@/lib/research";
 import { salesMetrics, segmentInsights, salesReply, proposalDraft, APPROACHES, approachDraft, approachInsights, recordedApproach, recommendedApproach, LOSS_REASONS, recordLossReason, lossInsights, autoAuthorization, setAutoAuthorization, type Approach } from "@/lib/sales";
 import { useEffect, useMemo, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
@@ -49,7 +50,7 @@ function Login() {
     e.preventDefault(); setBusy(true); setMsg("");
     try {
       if (mode === "login") { const { error } = await supabase.auth.signInWithPassword({ email, password: pw }); if (error) setMsg("E-mail ou senha incorretos, ou acesso não convidado."); }
-      else if (mode === "forgot") { await supabase.auth.resetPasswordForEmail(email, { redirectTo: window.location.origin + "/reset-password" }); setMsg("Se o e-mail tiver acesso, enviaremos um link de redefinição."); }
+      else if (mode === "forgot") { const {error}=await supabase.auth.resetPasswordForEmail(email, { redirectTo: window.location.origin + "/reset-password" }); setMsg(error?"Não foi possível solicitar a redefinição agora. Tente novamente.":"Se o e-mail tiver acesso, enviaremos um link de redefinição."); }
       else { const r = await boot({ data: { email, workspace: wsName } }); setMsg(r.message); void bq.refetch(); }
     } catch { setMsg("Falha de conexão. Tente novamente."); } finally { setBusy(false); }
   }
@@ -104,7 +105,25 @@ function App({ userId, email }: { userId: string; email: string }) {
     e.preventDefault(); if (busy) return;
     if (!ws) { setStatus("A busca exige login em um workspace (servidor autenticado)."); return; }
     setBusy(true); setStatus("Consultando OpenStreetMap…"); setResult(null);
-    try { if (!multi) { const r = await search({ data: { workspaceId: ws, city: city.trim(), uf, category } }); setResult(r); setStatus(r.error ?? `${r.companies.length} empresas na fonte (${r.source}, consultado em ${fmt(r.fetchedAt)}). Ausência de site na fonte exige conferência.`); } else { const targets = [category, ...Object.keys(CATEGORIES).filter(c => c !== category)].slice(0, 3); const unique = new Map<string, Company>(); const failures: string[] = []; let fetchedAt = ""; for (const [i, target] of targets.entries()) { setStatus(`Consultando segmento ${i+1}/${targets.length}: ${target}…`); try { const r = await search({ data: { workspaceId: ws, city: city.trim(), uf, category: target } }); if (r.error) failures.push(target + ": " + r.error); if (!r.error || r.companies.length) { r.companies.forEach(c => { if (!unique.has(c.sourceId)) unique.set(c.sourceId,c); }); if (r.fetchedAt > fetchedAt) fetchedAt = r.fetchedAt; } } catch { failures.push(target + ": falha na consulta"); } } setResult({ companies: [...unique.values()], fetchedAt, cached: false, source: "OpenStreetMap · múltiplos segmentos" }); setStatus(`${unique.size} empresas únicas em ${targets.length-failures.length}/${targets.length} segmentos. ${failures.length ? "Falhas: " + failures.join(" | ") : "Confira a presença digital antes de contatar."}`); } }
+    try {
+      if (!multi) {
+        const r=await search({data:{workspaceId:ws,city:city.trim(),uf,category}});
+        setResult(r);
+        setStatus(r.error ?? `${r.companies.length} empresas na fonte (${r.source}, consultado em ${fmt(r.fetchedAt)}). Ausência de site na fonte exige conferência.`);
+      } else {
+        const targets=[category,...Object.keys(CATEGORIES).filter(c=>c!==category)].slice(0,3);
+        const batches: {category:string;result:SearchResult}[]=[];
+        const failures:string[]=[];
+        for (const [i,target] of targets.entries()) {
+          setStatus(`Consultando segmento ${i+1}/${targets.length}: ${target}…`);
+          try { const result=await search({data:{workspaceId:ws,city:city.trim(),uf,category:target}}); batches.push({category:target,result}); }
+          catch { failures.push(target+": falha na consulta"); }
+        }
+        const merged=mergeResearch(batches,failures);
+        setResult(merged);
+        setStatus(`${merged.companies.length} empresas únicas em ${merged.successful}/${targets.length} segmentos.${merged.cached?" Inclui dados em cache; data mais antiga: "+fmt(merged.fetchedAt)+".":""} ${merged.warnings.join(" | ")}`);
+      }
+    }
     catch (err) { setStatus(err instanceof Error && /inválid/i.test(err.message) ? "Parâmetros inválidos." : "Falha na consulta. Tente novamente."); } finally { setBusy(false); }
   }
 
@@ -129,7 +148,7 @@ function App({ userId, email }: { userId: string; email: string }) {
     const { data: updated, error } = await supabase.from("leads").update(changes).eq("id", l.id).select("*").single();
     if (error || !updated) { setStatus("Falha ao salvar alteração."); throw new Error("Falha ao salvar alteração."); }
     setSelected(current=>current?.id===l.id?fromRow(updated as Record<string, unknown>):current);
-    if (detail) await supabase.from("lead_events").insert({ workspace_id: ws!, lead_id: l.id, user_id: userId, detail });
+    if (detail) { const event=await supabase.from("lead_events").insert({ workspace_id: ws!, lead_id: l.id, user_id: userId, detail }); if(event.error)setStatus("Alteração salva, mas o histórico não foi registrado."); }
     void qc.invalidateQueries({ queryKey: ["leads", ws] }); void qc.invalidateQueries({ queryKey: ["events", l.id] });
   }
 
@@ -151,7 +170,7 @@ function App({ userId, email }: { userId: string; email: string }) {
     .sort((a, b) => f.sort === "nome" ? a.name.localeCompare(b.name) : f.sort === "lembrete" ? (a.reminderAt ?? "9").localeCompare(b.reminderAt ?? "9") : f.sort === "atualizado" ? b.updatedAt.localeCompare(a.updatedAt) : score(b) - score(a));
 
   function exportCsv() {
-    const q = (s: string) => '"' + (/^[=+@\-\t\r]/.test(s) ? "'" + s : s).replace(/"/g, '""') + '"';
+    const q = csvCell;
     const rows = [["Empresa", "Cidade", "Segmento", "Site", "Status do site", "Telefone", "WhatsApp publicado", "Horário", "Etapa", "Responsável", "Lembrete", "Score (heurístico)", "Fonte", "Observação"], ...shown.map(l => [l.name, l.city, l.category, l.website, WEBSITE_LABEL[l.websiteStatus], l.phone, l.whatsapp, l.hours, l.stage, memberName(l.assignedTo), l.reminderAt ?? "", String(score(l)), l.sourceUrl, l.note])];
     const url = URL.createObjectURL(new Blob(["\uFEFF" + rows.map(r => r.map(q).join(";")).join("\n")], { type: "text/csv;charset=utf-8" }));
     const a = document.createElement("a"); a.href = url; a.download = "vorzeli-leads.csv"; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);

@@ -3,16 +3,19 @@ import { analysisSchema, deterministicAnalysis, type Analysis, type Evidence } f
 
 const ENDPOINTS = ["https://ovp.dresel.systems/api-sa/interpreter", "https://overpass.private.coffee/api/interpreter", "https://overpass-api.de/api/interpreter"];
 
-export async function fetchOverpass(query: string): Promise<{ elements: { type: string; id: number; tags?: Record<string, string> }[]; endpoint: string }> {
+export async function fetchOverpass(query: string, totalTimeoutMs = 90000): Promise<{ elements: { type: string; id: number; tags?: Record<string, string> }[]; endpoint: string }> {
   let last = "";
   const failures: string[] = [];
+  const deadline = Date.now() + totalTimeoutMs;
   for (const endpoint of ENDPOINTS) {
+    const remaining = deadline - Date.now();
+    if (remaining < 1000) break;
     try {
       const res = await fetch(endpoint, {
         method: "POST",
         headers: { "content-type": "application/x-www-form-urlencoded", "user-agent": "VorzeliRadar/1.0 (ferramenta interna)" },
         body: new URLSearchParams({ data: query }),
-        signal: AbortSignal.timeout(30000),
+        signal: AbortSignal.timeout(Math.min(30000, remaining)),
       });
       if (res.status === 429) throw new Error("HTTP 429");
       if (!res.ok) throw new Error("HTTP " + res.status);

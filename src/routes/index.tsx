@@ -1,23 +1,84 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { useEffect, useState } from "react";
+import { Radar, Search, LayoutDashboard, Users, Download, ExternalLink, Sparkles, Globe, Plus, Target, CheckCircle2 } from "lucide-react";
 
-// The home route ships no og:image, so serve-time hosting can inject the
-// project's social preview (explicit og:image or latest screenshot).
 export const Route = createFileRoute("/")({
+  head: () => ({ meta: [{ title: "Vorzeli Radar | Prospecção inteligente" }, { name: "description", content: "Central de oportunidades da Vorzeli Digital" }] }),
   component: Index,
 });
 
-// IMPORTANT: Replace this placeholder. See ./README.md for routing conventions.
+type Lead = { id: string; name: string; city: string; category: string; website: string; phone: string; whatsapp: string; hours: string; source: string; stage: string; note: string; verified: boolean };
+type OsmElement = { type: string; id: number; tags?: Record<string,string> };
+const categories: Record<string,string> = {
+  "Restaurantes": '["amenity"~"^(restaurant|fast_food|cafe)$"]',
+  "Clínicas": '["amenity"~"^(clinic|dentist|doctors|veterinary)$"]',
+  "Lojas": '["shop"~"^(clothes|shoes|beauty|furniture|jewelry|florist)$"]',
+  "Barbearias e salões": '["shop"~"^(hairdresser|beauty)$"]',
+  "Academias": '["leisure"="fitness_centre"]',
+  "Imobiliárias": '["office"="estate_agent"]',
+  "Hospedagem": '["tourism"~"^(hotel|guest_house|chalet)$"]',
+};
+const stages = ["Novo","Em contato","Interessado","Proposta","Fechado","Sem interesse"];
+const score = (l: Lead) => (l.website ? 0 : l.verified ? 55 : 30) + (l.phone || l.whatsapp ? 20 : 0) + (l.hours ? 10 : 0) + (["Clínicas","Imobiliárias","Hospedagem"].includes(l.category) ? 15 : 5);
+const message = (l: Lead) => "Olá, equipe da " + l.name + "! Sou da Vorzeli Digital. " + (l.verified && !l.website ? "Vi que vocês ainda não possuem um site próprio. " : "Estou conhecendo empresas da região e gostaria de entender como vocês divulgam seus serviços online. ") + "Criamos sites profissionais para facilitar o contato dos clientes. Posso apresentar uma ideia sem compromisso?";
 function Index() {
-  return (
-    <div
-      className="flex min-h-screen items-center justify-center"
-      style={{ backgroundColor: "#fcfbf8" }}
-    >
-      <img
-        data-lovable-blank-page-placeholder="REMOVE_THIS"
-        src="https://cdn.gpteng.co/blank-app-v1.svg"
-        alt="Your app will live here!"
-      />
+  const [city,setCity] = useState("Sorocaba");
+  const [uf,setUf] = useState("SP");
+  const [category,setCategory] = useState("Clínicas");
+  const [leads,setLeads] = useState<Lead[]>([]);
+  const [results,setResults] = useState<Lead[]>([]);
+  const [tab,setTab] = useState("Radar");
+  const [noSite,setNoSite] = useState(true);
+  const [onlyContact,setOnlyContact] = useState(false);
+  const [busy,setBusy] = useState(false);
+  const [status,setStatus] = useState("");
+  const [selected,setSelected] = useState<Lead|null>(null);
+  const [draft,setDraft] = useState("");
+  const [ready,setReady] = useState(false);
+  const [stageFilter,setStageFilter] = useState("Todos");
+  const [nameFilter,setNameFilter] = useState("");
+  useEffect(() => { try { const raw=localStorage.getItem("vorzeli-radar-v1"); if(raw) setLeads(JSON.parse(raw)); } catch { setStatus("Não foi possível recuperar o CRM local."); } setReady(true); },[]);
+  useEffect(() => { if(ready) { try { localStorage.setItem("vorzeli-radar-v1",JSON.stringify(leads)); } catch { setStatus("Falha ao salvar no navegador."); } } },[leads,ready]);
+  const save = (l: Lead) => setLeads(old => old.some(x=>x.id===l.id) ? old.map(x=>x.id===l.id?l:x) : [...old,l]);
+  const open = (l: Lead) => { const item=leads.find(x=>x.id===l.id)||l; setSelected(item);setDraft(message(item)); };
+  const update = (patch: Partial<Lead>) => { if(!selected)return; const next={...selected,...patch};setSelected(next);save(next); };
+  async function discover() {
+    if(busy)return;
+    const town=city.trim();
+    if(!/^[\p{L}\p{M} .'-]{2,80}$/u.test(town)||!/^[A-Z]{2}$/.test(uf)) {setStatus("Informe uma cidade válida e a UF (ex.: SP).");return;}
+    setBusy(true);setStatus("Consultando a base pública OpenStreetMap…");setResults([]);
+    try {
+      const query='[out:json][timeout:25];area["ISO3166-2"="BR-'+uf+'"]->.state;area["boundary"="administrative"]["admin_level"="8"]["name"='+JSON.stringify(town)+'](area.state)->.city;nwr'+categories[category]+'["name"](area.city);out tags 200;';
+      const response=await fetch("https://overpass-api.de/api/interpreter",{method:"POST",body:new URLSearchParams({data:query}),signal:AbortSignal.timeout(35000)});
+      if(!response.ok)throw new Error("A fonte retornou HTTP "+response.status+". Tente novamente mais tarde.");
+      const data=await response.json() as {elements:OsmElement[];remark?:string};
+      if(data.remark)throw new Error("Consulta incompleta na fonte. Tente novamente.");
+      const found=data.elements.map(e=>{const t=e.tags||{};return {id:e.type+"/"+e.id,name:t.name||"",city:town+" – "+uf,category,website:t.website||t["contact:website"]||t.url||"",phone:t["contact:phone"]||t.phone||"",whatsapp:t["contact:whatsapp"]||t.whatsapp||"",hours:t.opening_hours||"",source:"https://www.openstreetmap.org/"+e.type+"/"+e.id,stage:"Novo",note:"",verified:false};}).filter(l=>l.name);
+      const unique=[...new Map(found.map(l=>[l.name.toLowerCase()+"|"+l.phone+"|"+l.whatsapp,l])).values()];
+      setResults(unique);setStatus(unique.length+" empresas encontradas na fonte. Ausência de site cadastrado exige conferência.");
+    } catch(e) {setStatus(e instanceof Error?e.message:"Falha na consulta.");} finally{setBusy(false);}
+  }
+  const base=tab==="Radar"?results:leads;
+  const shown=base.map(l=>leads.find(x=>x.id===l.id)||l).filter(l=>(tab!=="Radar"||!noSite||!l.website)&&(tab!=="Radar"||!onlyContact||l.phone||l.whatsapp)&&(stageFilter==="Todos"||l.stage===stageFilter)&&l.name.toLowerCase().includes(nameFilter.toLowerCase())).sort((a,b)=>score(b)-score(a));
+  function exportCsv(){const quote=(s:string)=>'"'+(/^[=+@\-\t\r]/.test(s)?"'"+s:s).replace(/"/g,'""')+'"';const rows=[["Empresa","Cidade","Segmento","Site","Telefone comercial","WhatsApp informado","Etapa","Score","Fonte","Observação"],...shown.map(l=>[l.name,l.city,l.category,l.website,l.phone,l.whatsapp,l.stage,String(score(l)),l.source,l.note])];const url=URL.createObjectURL(new Blob(["\uFEFF"+rows.map(r=>r.map(quote).join(";")).join("\n")],{type:"text/csv;charset=utf-8"}));const a=document.createElement("a");a.href=url;a.download="vorzeli-leads.csv";a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+  const digits=selected?.whatsapp.replace(/\D/g,"")||"";
+  const wa=digits.length===11?"55"+digits:digits;
+  return <div className="min-h-screen bg-[#09111f] text-slate-100 font-sans">
+    <div className="flex min-h-screen flex-col md:flex-row">
+      <aside className="md:w-60 shrink-0 border-r border-slate-800 bg-[#0d1727] p-5">
+        <div className="flex items-center gap-3 mb-10"><div className="rounded-xl bg-blue-600 p-2"><Radar size={25}/></div><div className="text-xl font-bold tracking-tight">vorzeli<span className="text-blue-400">.</span><div className="text-[10px] uppercase tracking-[.3em] text-slate-400">Digital / Radar</div></div></div>
+        <div className="text-xs text-slate-500 uppercase tracking-widest mb-3">Workspace</div>
+        <nav className="flex md:flex-col gap-2">{[["Radar",Search],["CRM",Users],["Visão geral",LayoutDashboard]].map(([label,Icon])=>{const I=Icon as typeof Search;return <button key={String(label)} onClick={()=>{setTab(String(label));setStageFilter("Todos");setNameFilter("");}} className={"flex items-center gap-3 rounded-lg px-3 py-3 text-sm text-left "+(tab===label?"bg-blue-600/20 text-blue-300":"text-slate-400 hover:bg-slate-800")}><I size={18}/>{String(label)}</button>;})}</nav>
+        <div className="mt-12 text-xs text-slate-500">Workspace local · dados salvos neste navegador.</div>
+      </aside>
+      <main className="min-w-0 flex-1 p-5 md:p-10 max-w-[1500px]">
+        <header className="flex justify-between items-center mb-8"><div><div className="text-xs text-blue-400 uppercase tracking-[.2em]">Inteligência comercial</div><h1 className="text-3xl font-semibold mt-2">{tab==="Radar"?"Encontre sua próxima venda":tab==="CRM"?"Pipeline comercial":"Visão geral"}</h1><p className="text-slate-400 mt-2 text-sm">Priorize oportunidades reais para a Vorzeli Digital.</p></div><div className="hidden sm:block border border-slate-700 rounded-full px-4 py-2 text-xs text-slate-300">● Workspace local</div></header>
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-7">{[["Empresas encontradas",results.length],["Leads salvos",leads.length],["Interessados",leads.filter(l=>l.stage==="Interessado").length],["Vendas fechadas",leads.filter(l=>l.stage==="Fechado").length]].map(([label,n])=><div key={label} className="bg-[#101d30] border border-slate-800 rounded-xl p-5"><div className="text-xs text-slate-400">{label}</div><div className="text-3xl font-semibold mt-3">{n}</div></div>)}</div>
+        {tab==="Radar"&&<section className="bg-[#101d30] border border-slate-800 rounded-2xl p-5 mb-6"><h2 className="font-semibold flex gap-2 items-center"><Target size={19} className="text-blue-400"/> Nova prospecção</h2><form onSubmit={e=>{e.preventDefault();void discover();}} className="grid grid-cols-1 sm:grid-cols-4 gap-3 mt-5"><label className="text-xs text-slate-400">Cidade<input value={city} onChange={e=>setCity(e.target.value)} className="block w-full mt-2 bg-[#09111f] border border-slate-700 rounded-lg p-3 text-white" required/></label><label className="text-xs text-slate-400">UF<input value={uf} maxLength={2} onChange={e=>setUf(e.target.value.toUpperCase())} className="block w-full mt-2 bg-[#09111f] border border-slate-700 rounded-lg p-3 text-white" required/></label><label className="text-xs text-slate-400">Segmento<select value={category} onChange={e=>setCategory(e.target.value)} className="block w-full mt-2 bg-[#09111f] border border-slate-700 rounded-lg p-3 text-white">{Object.keys(categories).map(c=><option key={c}>{c}</option>)}</select></label><button disabled={busy} className="bg-blue-600 hover:bg-blue-500 disabled:opacity-50 rounded-lg self-end p-3 font-medium flex justify-center gap-2"><Search size={19}/>{busy?"Buscando…":"Buscar empresas"}</button></form><div className="flex flex-wrap gap-5 mt-5 text-sm text-slate-300"><label><input type="checkbox" checked={noSite} onChange={e=>setNoSite(e.target.checked)}/> Sem site cadastrado</label><label><input type="checkbox" checked={onlyContact} onChange={e=>setOnlyContact(e.target.checked)}/> Com contato publicado</label></div><p role="status" className="text-sm text-blue-300 mt-4">{status}</p></section>}
+        {tab==="Visão geral"?<section className="bg-[#101d30] border border-slate-800 rounded-xl p-6"><h2 className="font-semibold mb-5">Funil de vendas</h2>{stages.map(s=><div key={s} className="mb-4"><div className="flex justify-between text-sm mb-2"><span>{s}</span><span>{leads.filter(l=>l.stage===s).length}</span></div><div className="bg-slate-800 rounded h-2"><div className="h-2 bg-blue-500 rounded" style={{width:(100*leads.filter(l=>l.stage===s).length/Math.max(1,leads.length))+"%"}}/></div></div>)}</section>:<section className="bg-[#101d30] border border-slate-800 rounded-xl overflow-hidden"><div className="p-5 flex flex-wrap gap-3 items-center"><h2 className="font-semibold mr-auto">{shown.length} oportunidades</h2><input aria-label="Filtrar nome" placeholder="Filtrar nome" value={nameFilter} onChange={e=>setNameFilter(e.target.value)} className="bg-[#09111f] border border-slate-700 rounded-lg px-3 py-2 text-sm"/><select aria-label="Etapa" value={stageFilter} onChange={e=>setStageFilter(e.target.value)} className="bg-[#09111f] border border-slate-700 rounded-lg p-2 text-sm">{["Todos",...stages].map(s=><option key={s}>{s}</option>)}</select><button onClick={exportCsv} className="border border-slate-700 rounded-lg p-2 flex gap-2 text-sm"><Download size={16}/> CSV</button></div><div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead className="bg-[#0d1727] text-slate-400 text-xs"><tr>{["Empresa","Presença digital","Contato","Prioridade","Etapa","Ação"].map(t=><th key={t} className="p-4 font-medium">{t}</th>)}</tr></thead><tbody>{shown.map(l=><tr key={l.id} className="border-t border-slate-800 hover:bg-slate-800/40"><td className="p-4"><div className="font-medium">{l.name}</div><div className="text-xs text-slate-500">{l.city} · {l.category}</div></td><td className="p-4"><span className={l.website?"text-slate-400":"text-amber-300"}>{l.website?"Site informado":l.verified?"Sem site (revisado)":"Não informado"}</span></td><td className="p-4 text-slate-400">{l.whatsapp||l.phone||"—"}</td><td className="p-4"><span className="text-blue-300 font-semibold">{score(l)}/100</span></td><td className="p-4 text-slate-400">{l.stage}</td><td className="p-4"><button className="text-blue-300 hover:underline" onClick={()=>open(l)}>Analisar</button></td></tr>)}</tbody></table></div>{!shown.length&&<div className="text-center py-16 text-slate-400"><Radar className="mx-auto mb-3 text-slate-600" size={40}/>{busy?"Consultando empresas…":"Nenhuma oportunidade nesta seleção."}<p className="text-xs mt-2">Use a busca ou altere os filtros. Não usamos dados fictícios.</p></div>}</section>}
+        <footer className="mt-6 text-xs text-slate-500">Dados: <a className="underline" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© OpenStreetMap contributors</a>. Cobertura variável. Score heurístico de oportunidade, não probabilidade de compra. Confira a presença digital e respeite a preferência de contato das empresas.</footer>
+      </main>
     </div>
-  );
+    {selected&&<div className="fixed inset-0 bg-black/60 z-50 flex justify-end" onClick={()=>setSelected(null)}><section role="dialog" aria-modal="true" aria-label="Análise de oportunidade" onClick={e=>e.stopPropagation()} className="bg-[#101d30] w-full max-w-lg h-full overflow-y-auto p-6 border-l border-slate-700"><button onClick={()=>setSelected(null)} className="float-right text-slate-300">Fechar ×</button><div className="text-xs text-blue-400 uppercase tracking-widest mt-8">Análise de oportunidade</div><h2 className="text-2xl font-semibold mt-2">{selected.name}</h2><p className="text-sm text-slate-400 mt-2">{selected.city} · {selected.category}</p><div className="bg-[#09111f] rounded-xl p-5 my-5"><div className="flex justify-between"><span>Score de oportunidade</span><strong className="text-blue-300 text-2xl">{score(selected)}/100</strong></div><div className="h-2 rounded bg-slate-800 mt-3"><div className="h-2 rounded bg-blue-500" style={{width:score(selected)+"%"}}/></div><p className="text-xs text-slate-400 mt-3">Site ausente na fonte, contato publicado, horário e segmento influenciam a pontuação. Não é IA nem chance estatística.</p></div><div className="flex gap-4 text-sm mb-4"><a href={selected.source} target="_blank" rel="noreferrer" className="text-blue-300 flex gap-1"><Globe size={16}/> Fonte</a><a href={"https://www.google.com/search?q="+encodeURIComponent(selected.name+" "+selected.city+" site oficial")} target="_blank" rel="noreferrer" className="text-blue-300 flex gap-1"><ExternalLink size={16}/> Conferir site</a></div><label className="text-sm block mb-3">Site encontrado<input className="w-full bg-[#09111f] border border-slate-700 rounded p-2 mt-2" value={selected.website} onChange={e=>update({website:e.target.value,verified:false})}/></label><label className="text-sm block mb-3"><input type="checkbox" checked={selected.verified} onChange={e=>update({verified:e.target.checked})}/> Conferi manualmente a presença digital</label><p className="text-sm text-slate-400 mb-3">Horário publicado: {selected.hours||"Não informado"}</p><label className="text-sm block">Etapa<select className="w-full bg-[#09111f] border border-slate-700 rounded p-2 mt-2" value={selected.stage} onChange={e=>update({stage:e.target.value})}>{stages.map(s=><option key={s}>{s}</option>)}</select></label><label className="text-sm block mt-4">Observações<textarea className="w-full bg-[#09111f] border border-slate-700 rounded p-2 mt-2" value={selected.note} onChange={e=>update({note:e.target.value})}/></label><div className="flex items-center justify-between mt-5"><span className="text-sm flex gap-2 items-center"><Sparkles size={17}/> Sugestão de abordagem</span><button className="text-xs text-blue-300" onClick={()=>setDraft(message(selected))}>Atualizar modelo</button></div><textarea className="w-full bg-[#09111f] border border-slate-700 rounded p-3 mt-3 text-sm min-h-32" value={draft} onChange={e=>setDraft(e.target.value)}/><div className="flex flex-wrap gap-2 mt-4"><button onClick={()=>save(selected)} className="bg-blue-600 rounded-lg px-4 py-2 flex gap-2 items-center">{leads.some(l=>l.id===selected.id)?<CheckCircle2 size={17}/>:<Plus size={17}/>} {leads.some(l=>l.id===selected.id)?"Salvo no CRM":"Salvar lead"}</button>{/^\d{12,15}$/.test(wa)&&selected.stage!=="Sem interesse"&&<a className="border border-emerald-500 text-emerald-300 rounded-lg px-4 py-2" href={"https://wa.me/"+wa+"?text="+encodeURIComponent(draft)} target="_blank" rel="noreferrer">Abrir WhatsApp</a>}</div>{!selected.whatsapp&&<p className="text-xs text-slate-400 mt-3">WhatsApp não informado pela fonte. Não presumimos que um telefone seja WhatsApp.</p>}</section></div>}
+  </div>;
 }

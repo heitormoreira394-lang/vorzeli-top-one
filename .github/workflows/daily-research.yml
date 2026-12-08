@@ -3,14 +3,39 @@ on:
   schedule:
     - cron: "23 12 * * *"
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [".github/workflows/daily-research.yml"]
 permissions:
   contents: read
 concurrency:
   group: vorzeli-daily-research
   cancel-in-progress: false
 jobs:
+  diagnose:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Conferir acesso ao endpoint sem credenciais
+        env:
+          AGENT_URL: ${{ vars.VORZELI_AGENT_URL }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$AGENT_URL" =~ ^https://[a-zA-Z0-9.-]+/api/agent/research$ ]]
+          BODY=$(mktemp)
+          trap 'rm -f "$BODY"' EXIT
+          CODE=$(curl --silent --show-error --max-time 20 --proto '=https' --output "$BODY" --write-out '%{http_code}' "$AGENT_URL")
+          echo "HTTP do teste sem credenciais: $CODE"
+          if [[ "$CODE" == "405" ]] && jq -e '.error == "Method not allowed"' "$BODY" >/dev/null 2>&1; then
+            echo "Endpoint do agente acessível. Verificar autenticação do POST."
+          else
+            echo "::error::Endpoint não confirmado. A hospedagem pode estar bloqueando acesso externo ou a URL não está publicada."
+            exit 1
+          fi
   research:
-    if: vars.VORZELI_AGENT_ENABLED == 'true'
+    if: github.event_name != 'push' && vars.VORZELI_AGENT_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 4
     steps:

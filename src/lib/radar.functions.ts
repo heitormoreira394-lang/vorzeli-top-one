@@ -135,7 +135,7 @@ export const getWhatsAppStatus = createServerFn({ method: "POST" })
     await requireMember(context.supabase, data.workspaceId, context.userId);
     const { whatsappConfiguration } = await import("./whatsapp.server");
     const c = whatsappConfiguration();
-    const configuredForWorkspace = process.env.WA_WORKSPACE_ID === data.workspaceId;
+    const configuredForWorkspace = process.env["WA_WORKSPACE_ID"] === data.workspaceId;
     if (!configuredForWorkspace) return { receiver: false, sender: false, dedicated: false, automatic: false, path: c.path };
     return c;
   });

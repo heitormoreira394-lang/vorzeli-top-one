@@ -26,4 +26,4 @@ export function shortlist(companies:Company[], existingIds:Iterable<string>, lim
     seen.add(c.sourceId);return true;
   }).sort((a,b)=>score({...b,websiteStatus:websiteStatus(b.website,false),stage:"Novo"})-score({...a,websiteStatus:websiteStatus(a.website,false),stage:"Novo"})).slice(0,limit);
 }
-export type AgentReport={day:string;city:string;uf:string;category:string;fetchedAt:string;source:string;found:number;companies:Company[];warning?:string;attempted?:string[];status:"ok"|"partial"|"failed"};
+export type AgentReport={day:string;city:string;uf:string;category:string;fetchedAt:string;source:string;found:number;companies:Company[];warning?:string;attempted?:string[];commercial?:ReturnType<typeof import("./commercial-queue").commercialReport>;status:"ok"|"partial"|"failed"};

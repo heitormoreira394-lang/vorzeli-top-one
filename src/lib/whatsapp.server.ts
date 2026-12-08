@@ -8,7 +8,8 @@ const env = (k: string) => process.env[k] ?? "";
 export function whatsappConfiguration() {
   const receiver = Boolean(env("WA_APP_SECRET") && env("WA_VERIFY_TOKEN") && /^\d+$/.test(env("WA_PHONE_NUMBER_ID")) && /^[0-9a-f-]{36}$/i.test(env("WA_WORKSPACE_ID")));
   const sender = receiver && Boolean(env("WA_ACCESS_TOKEN")) && /^v\d+\.\d+$/.test(env("WA_GRAPH_VERSION"));
-  return { receiver, sender, automatic: sender && env("WA_AUTO_REPLY") === "true", path: VERIFY_PATH };
+  const dedicated = env("WA_DEDICATED_BUSINESS_NUMBER") === "true";
+  return { receiver, sender, dedicated, automatic: sender && dedicated && env("WA_AUTO_REPLY") === "true", path: VERIFY_PATH };
 }
 const encoder = new TextEncoder();
 const hex = (bytes: Uint8Array) => Array.from(bytes, b => b.toString(16).padStart(2,"0")).join("");
@@ -47,7 +48,7 @@ async function claim(key: string) {
 }
 async function processMessage(m: Incoming) {
   const ws = env("WA_WORKSPACE_ID");
-  if (typeof m.id!=="string" || m.id.length>300 || !/^\d{10,15}$/.test(m.from) || m.type!=="text" || typeof m.text?.body!=="string") return;
+  if (!m || typeof m.id!=="string" || m.id.length>300 || !/^\d{10,15}$/.test(m.from) || m.type!=="text" || typeof m.text?.body!=="string") return;
   const timestamp = Number(m.timestamp)*1000;
   if (!Number.isFinite(timestamp) || timestamp > Date.now()+60_000 || Date.now()-timestamp > DAY) return;
   // Do not persist event metadata or inspect message text before checking the commercial allowlist.
@@ -63,7 +64,8 @@ async function processMessage(m: Incoming) {
   if (!await claim(ws+"|event|"+m.id)) return;
   const decision=salesReply(m.text.body.slice(0,4000));
   if (decision.intent==="optout") {
-    await supabaseAdmin.from("leads").update({stage:"Sem interesse",note:setAutoAuthorization(lead.note,m.from,false)}).eq("workspace_id",ws).eq("id",lead.id);
+    const stopped=await supabaseAdmin.from("leads").update({stage:"Sem interesse",note:setAutoAuthorization(lead.note,m.from,false)}).eq("workspace_id",ws).eq("id",lead.id);
+    if(stopped.error) throw new Error("Could not persist opt-out");
     return;
   }
   if (["Sem interesse","Fechado","Proposta"].includes(lead.stage)) return;
@@ -105,7 +107,7 @@ export async function whatsappWebhook(request: Request): Promise<Response> {
   if(!await verified(body,request.headers.get("x-hub-signature-256")??"")) return respond("Forbidden",403);
   let payload: Payload;
   try {payload=JSON.parse(new TextDecoder().decode(body));} catch{return respond("Invalid JSON",400);}
-  if(payload?.object!=="whatsapp_business_account") return respond("OK");
+  if(payload?.object!=="whatsapp_business_account" || !configuration.dedicated) return respond("OK");
   for(const entry of payload.entry??[]) for(const change of entry.changes??[]) {
     if(change.field!=="messages" || change.value?.metadata?.phone_number_id!==env("WA_PHONE_NUMBER_ID")) continue;
     for(const m of change.value.messages??[]) {

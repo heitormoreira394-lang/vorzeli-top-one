@@ -9,7 +9,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Radar, Search, LayoutDashboard, Users, Download, ExternalLink, Sparkles, Globe, Plus, Target, CheckCircle2, LogOut, HardDrive, UserPlus, Bell } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
-import { analyzeLead, bootstrapOwner, getBootstrapStatus, inviteMember, searchCompanies, getWhatsAppStatus, getAgentStatus, configureAgent, runAgentNow, getCatalog, saveCatalog, getPreparedQueue, type SearchResult } from "@/lib/radar.functions";
+import { analyzeLead, bootstrapOwner, getBootstrapStatus, inviteMember, searchCompanies, getWhatsAppStatus, getAgentStatus, configureAgent, runAgentNow, getCatalog, saveCatalog, getPreparedQueue, getInquiries, configureInquiry, changeInquiry, type SearchResult } from "@/lib/radar.functions";
 import { CATEGORIES, STAGES, UFS, WEBSITE_LABEL, canContact, deterministicAnalysis, score, scoreBreakdown, websiteStatus, whatsappLink, type Analysis, type Company, type WebsiteStatus } from "@/lib/rules";
 
 export const Route = createFileRoute("/")({
@@ -232,7 +232,7 @@ function App({ userId, email }: { userId: string; email: string }) {
         </section>}
 
         {tab === "Agente" && <AgentPanel workspaceId={ws} isOwner={isOwner} existing={new Set(crm.map(l=>l.sourceId))} onReview={c=>setSelected(bySource.get(c.sourceId)??companyToLead(c))}/>}
-        {tab === "Comercial" && <><CatalogPanel workspaceId={ws} isOwner={isOwner} catalog={catalogQ.data} onSaved={()=>void catalogQ.refetch()}/><AlertsPanel crm={crm} onReview={setSelected}/><SalesPanel crm={crm} metrics={metrics} insights={insights} workspaceId={ws} /></>}
+        {tab === "Comercial" && <><CatalogPanel workspaceId={ws} isOwner={isOwner} catalog={catalogQ.data} onSaved={()=>void catalogQ.refetch()}/><AlertsPanel crm={crm} onReview={setSelected}/><InquiryPanel workspaceId={ws} isOwner={isOwner}/><SalesPanel crm={crm} metrics={metrics} insights={insights} workspaceId={ws} /></>}
         {tab === "Visão geral" && <section className="grid lg:grid-cols-2 gap-5">
           <div className="bg-[#101d30] border border-slate-800 rounded-xl p-6"><h2 className="font-semibold mb-5">Funil de vendas</h2>{STAGES.map(s => { const n = crm.filter(l => l.stage === s).length; return <div key={s} className="mb-4"><div className="flex justify-between text-sm mb-2"><span>{s}</span><span>{n}</span></div><div className="bg-slate-800 rounded h-2"><div className="h-2 bg-blue-500 rounded" style={{ width: (100 * n / Math.max(1, crm.length)) + "%" }} /></div></div>; })}</div>
           <div className="bg-[#101d30] border border-slate-800 rounded-xl p-6 text-sm space-y-3"><h2 className="font-semibold mb-2">Resumo</h2>
@@ -480,5 +480,31 @@ function LocalQwenPanel(){
     <div className="flex flex-wrap gap-2"><button disabled={busy} className="bg-blue-600 rounded-lg px-3 py-2 text-sm disabled:opacity-50" onClick={generate}>Carregar Qwen e gerar rascunho</button>{busy&&<button className="border border-slate-700 rounded-lg px-3 py-2 text-sm" onClick={()=>fallback("Geração cancelada.")}>Cancelar</button>}</div>
     <p role="status" className="text-sm text-slate-400">{status}</p>
     {draft&&<><p className="text-xs text-blue-300">Origem: {origin==="qwen"?"Qwen2.5-0.5B local":"Regras comerciais"}. Verifique conteúdo e consentimento antes de enviar.</p><textarea className={input} rows={4} readOnly value={draft}/><button className="text-sm text-blue-300" onClick={async()=>{try{await navigator.clipboard.writeText(draft);setStatus("Rascunho copiado para revisão.");}catch{setStatus("Selecione e copie o texto manualmente.");}}}>Copiar rascunho</button></>}
+  </section>;
+}
+
+function InquiryPanel({workspaceId,isOwner}:{workspaceId:string|null;isOwner:boolean}){
+  const read=useServerFn(getInquiries),config=useServerFn(configureInquiry),change=useServerFn(changeInquiry);
+  const q=useQuery({queryKey:["inquiries",workspaceId],enabled:!!workspaceId,queryFn:()=>read({data:{workspaceId:workspaceId!}}),refetchOnWindowFocus:true});
+  const [busy,setBusy]=useState(false),[msg,setMsg]=useState("");
+  const url=workspaceId?"https://vorzeli-website-prospect-finder.lovable.app/atendimento/"+workspaceId:"";
+  async function toggle(enabled:boolean){
+    if(!workspaceId||!isOwner||busy)return;setBusy(true);setMsg("");
+    try{await config({data:{workspaceId,enabled}});await q.refetch();setMsg(enabled?"Canal habilitado na configuração. Teste o link publicado antes de divulgar.":"Canal desativado.");}catch{setMsg("Falha ao alterar configuração.");}finally{setBusy(false);}
+  }
+  async function update(key:string,status:"Em atendimento"|"Concluído"|"Excluir"){
+    if(!workspaceId||busy)return;
+    if(status==="Excluir"&&!window.confirm("Excluir definitivamente esta solicitação?"))return;
+    setBusy(true);setMsg("");try{await change({data:{workspaceId,key,status}});await q.refetch();}catch{setMsg("Falha ao atualizar solicitação.");}finally{setBusy(false);}
+  }
+  return <section className="bg-[#101d30] border border-slate-800 rounded-xl p-5 mb-5 space-y-3">
+    <h2 className="font-semibold">Atendimento pelo site · caixa de solicitações</h2>
+    <p className="text-sm text-slate-400">O assistente por regras responde sobre serviços e recebe pedidos voluntários de proposta, mesmo com o computador desligado. A equipe confirma preços e contratos. Não acessa WhatsApp, não envia e-mails automaticamente.</p>
+    {q.isError?<p role="alert" className="text-amber-300 text-sm">Falha ao consultar atendimento.</p>:q.isLoading?<p className="text-sm">Consultando…</p>:<><p className="text-sm">Canal: {q.data?.enabled?"Habilitado na configuração":"Desativado"}</p>{isOwner&&workspaceId&&q.data&&<button disabled={busy} className="border border-slate-700 rounded-lg px-3 py-2 text-sm" onClick={()=>void toggle(!q.data.enabled)}>{q.data.enabled?"Desativar canal":"Habilitar atendimento público"}</button>}
+    {q.data?.enabled&&<a href={url} target="_blank" rel="noreferrer" className="block text-blue-300 text-sm break-all">{url}</a>}
+    <p className="text-sm">{q.data?.items.filter(i=>i.status==="Novo").length??0} solicitações novas · últimos 14 dias.</p>
+    <button disabled={q.isFetching} className="text-blue-300 text-sm" onClick={()=>void q.refetch()}>Atualizar caixa</button>
+    {q.data?.items.map(i=><div key={i.key} className="border-t border-slate-800 pt-3 text-sm space-y-1"><p className="font-medium">{i.company} · {i.service}</p><p className="text-slate-300 break-all">{i.email}</p><p className="text-xs text-slate-400">{i.status} · {fmt(i.receivedAt)} · contato autorizado pelo formulário (e-mail não verificado)</p><div className="flex gap-3 flex-wrap"><button disabled={busy} className="text-blue-300" onClick={()=>void update(i.key,"Em atendimento")}>Em atendimento</button><button disabled={busy} className="text-blue-300" onClick={()=>void update(i.key,"Concluído")}>Concluir</button><button disabled={busy} className="text-red-300" onClick={()=>void update(i.key,"Excluir")}>Excluir</button></div></div>)}</>}
+    <p role="status" className="text-sm text-blue-300">{msg}</p>
   </section>;
 }

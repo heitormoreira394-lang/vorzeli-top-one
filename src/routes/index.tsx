@@ -9,7 +9,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Radar, Search, LayoutDashboard, Users, Download, ExternalLink, Sparkles, Globe, Plus, Target, CheckCircle2, LogOut, HardDrive, UserPlus, Bell } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
-import { analyzeLead, bootstrapOwner, getBootstrapStatus, inviteMember, searchCompanies, getWhatsAppStatus, getAgentStatus, configureAgent, runAgentNow, getCatalog, saveCatalog, type SearchResult } from "@/lib/radar.functions";
+import { analyzeLead, bootstrapOwner, getBootstrapStatus, inviteMember, searchCompanies, getWhatsAppStatus, getAgentStatus, configureAgent, runAgentNow, getCatalog, saveCatalog, getPreparedQueue, type SearchResult } from "@/lib/radar.functions";
 import { CATEGORIES, STAGES, UFS, WEBSITE_LABEL, canContact, deterministicAnalysis, score, scoreBreakdown, websiteStatus, whatsappLink, type Analysis, type Company, type WebsiteStatus } from "@/lib/rules";
 
 export const Route = createFileRoute("/")({
@@ -361,6 +361,8 @@ function SalesPanel({crm, metrics, insights, workspaceId}: {crm: Lead[]; metrics
 function AgentPanel({workspaceId,isOwner,existing,onReview}:{workspaceId:string|null;isOwner:boolean;existing:Set<string>;onReview:(company:Company)=>void}){
   const statusFn=useServerFn(getAgentStatus), configure=useServerFn(configureAgent), run=useServerFn(runAgentNow);
   const q=useQuery({queryKey:["agent",workspaceId],enabled:!!workspaceId,queryFn:()=>statusFn({data:{workspaceId:workspaceId!}}),refetchOnWindowFocus:true});
+  const queueFn=useServerFn(getPreparedQueue);
+  const queue=useQuery({queryKey:["prepared-queue",workspaceId],enabled:!!workspaceId,queryFn:()=>queueFn({data:{workspaceId:workspaceId!}}),refetchOnWindowFocus:true});
   const [token,setToken]=useState(""); const [busy,setBusy]=useState(false);const [message,setMessage]=useState("");
   const report=q.data?.report;
   const pending=report?.companies.filter(c=>!existing.has(c.sourceId))??[];
@@ -370,7 +372,7 @@ function AgentPanel({workspaceId,isOwner,existing,onReview}:{workspaceId:string|
     try{
       if(action==="run"){const result=await run({data:{workspaceId}});setMessage(result.state==="already_run"?"A pesquisa de hoje já foi reservada. Confira o relatório.":result.state==="failed"?"A fonte falhou; confira o relatório.":"Pesquisa registrada.");}
       else{const result=await configure({data:{workspaceId,enabled:action==="enable"}});setToken(result.token??"");setMessage(action==="enable"?"Credencial criada. O agendamento ainda depende da configuração do GitHub.":"Credencial revogada; chamadas externas bloqueadas.");}
-      await q.refetch();
+      await q.refetch(); await queue.refetch();
     }catch{setMessage("Não foi possível concluir. Confira a conexão e permissões.");}finally{setBusy(false);}
   }
   return <section className="space-y-5">
@@ -385,8 +387,17 @@ function AgentPanel({workspaceId,isOwner,existing,onReview}:{workspaceId:string|
     </div>
     <div className="bg-[#101d30] border border-slate-800 rounded-xl p-5">
       <h2 className="font-semibold mb-3">Último relatório</h2>
+      {report?.attempted?.length ? <p className="text-xs text-slate-400 mb-2">Consultas: {report.attempted.join(" / ")}</p>:null}
+      {report?.commercial&&<p className="text-sm text-slate-300 mb-3">Resumo na execução: {report.commercial.won} vendas · {report.commercial.lost} recusas · {report.commercial.pending} em aberto · {report.commercial.queue} na fila.</p>}
       {!report?<p className="text-sm text-slate-400">Nenhum relatório registrado.</p>:<><p className="text-sm">{report.day} · {report.city} – {report.uf} · {report.category} · {report.status==="ok"?"Concluído":report.status==="partial"?"Parcial":"Falhou"}</p><p className="text-xs text-slate-400 mt-2">{report.found} na fonte · {pending.length} para revisar · {report.source||"Sem fonte"} · {fmt(report.fetchedAt)}</p>{report.warning&&<p className="text-sm text-amber-300 mt-2">{report.warning}</p>}
       {pending.map(c=><div key={c.sourceId} className="border-t border-slate-800 py-3 mt-2 flex gap-3 justify-between"><div><p className="font-medium text-sm">{c.name}</p><p className="text-xs text-slate-400">Site não informado na fonte · conferir manualmente</p></div><button onClick={()=>onReview(c)} className="text-blue-300 text-sm">Revisar</button></div>)}</>}
+    </div>
+    <div className="bg-[#101d30] border border-slate-800 rounded-xl p-5 space-y-3">
+      <h2 className="font-semibold">Fila comercial acumulada</h2>
+      <p className="text-xs text-slate-400">Até 120 oportunidades dos últimos 14 dias. Rascunhos por regras, atualizados com resultados do CRM. Não significa que uma empresa não tenha site nem que autorizou contato.</p>
+      <button className="text-blue-300 text-sm" disabled={queue.isFetching} onClick={()=>void queue.refetch()}>Atualizar fila</button>
+      {queue.isError?<p role="alert" className="text-amber-300 text-sm">Não foi possível consultar a fila.</p>:queue.isLoading?<p className="text-sm">Carregando…</p>:<><p className="text-sm">{queue.data?.summary.queue??0} oportunidades a revisar · {queue.data?.summary.won??0} vendas · {queue.data?.summary.lost??0} recusas registradas.</p>
+      {queue.data?.items.filter(x=>!existing.has(x.company.sourceId)).map(x=><details key={x.company.sourceId} className="border-t border-slate-800 pt-3"><summary className="cursor-pointer text-sm">{x.company.name} · {x.score} pontos · {x.day}</summary><p className="text-xs text-slate-400 mt-2">{x.company.city} · {x.company.category} · {x.approach} · origem: regras. Dados de {fmt(x.fetchedAt)}.</p><textarea className={input} rows={4} readOnly value={x.draft}/><button className="text-sm text-blue-300 mr-4" onClick={()=>onReview(x.company)}>Revisar empresa</button><button className="text-sm text-blue-300" onClick={async()=>{try{await navigator.clipboard.writeText(x.draft);setMessage("Rascunho copiado para revisão.");}catch{setMessage("Copie o texto manualmente.");}}}>Copiar rascunho</button></details>)}</>}
     </div>
   </section>;
 }

@@ -52,3 +52,25 @@ describe("regras", () => {
     expect(a.mensagem).not.toContain("não possuem um site");
   });
 });
+
+describe("regressões da revisão final", () => {
+  it("descarta unidades públicas e mantém empresas privadas", () => {
+    const r=parseElements([
+      {type:"node",id:1,tags:{name:"Unidade Básica de Saúde"}},
+      {type:"node",id:2,tags:{name:"Hospital público", "operator:type":"government"}},
+      {type:"node",id:3,tags:{name:"Consultório particular"}},
+    ],ctx);
+    expect(r.map(x=>x.name)).toEqual(["Consultório particular"]);
+  });
+  it("recusa propriedades herdadas como segmento",()=>{
+    expect(searchInput.safeParse({workspaceId:"00000000-0000-4000-8000-000000000000",...ctx,category:"constructor"}).success).toBe(false);
+  });
+  it("bloqueia números ambíguos e aceita link oficial simples",()=>{
+    expect(whatsappLink("5515999990000; 5515888880000")).toBeNull();
+    expect(whatsappLink("https://wa.me/5515999990000")).toBe("5515999990000");
+    expect(whatsappLink("5515999990000 ramal 1")).toBeNull();
+  });
+  it("não sugere contato em negociação encerrada",()=>{
+    expect(canContact("Fechado")).toBe(false);
+  });
+});

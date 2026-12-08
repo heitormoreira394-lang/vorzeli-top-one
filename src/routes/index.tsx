@@ -2,7 +2,8 @@ import { createFileRoute } from "@tanstack/react-router";
 import { mergeResearch, csvCell } from "@/lib/research";
 import { catalogSchema, formatPrice, packageQuote, pendingAlerts, type Catalog } from "@/lib/catalog";
 import { salesMetrics, segmentInsights, salesReply, proposalDraft, APPROACHES, approachDraft, approachInsights, recordedApproach, recommendedApproach, LOSS_REASONS, recordLossReason, lossInsights, autoAuthorization, setAutoAuthorization, type Approach } from "@/lib/sales";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { qwenCategory, validateQwenDraft } from "@/lib/qwen";
 import { useServerFn } from "@tanstack/react-start";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Radar, Search, LayoutDashboard, Users, Download, ExternalLink, Sparkles, Globe, Plus, Target, CheckCircle2, LogOut, HardDrive, UserPlus, Bell } from "lucide-react";
@@ -346,6 +347,7 @@ function SalesPanel({crm, metrics, insights, workspaceId}: {crm: Lead[]; metrics
     return match && (l.stage === "Fechado" || l.stage === "Sem interesse") ? [{approach:match,outcome:l.stage as "Fechado"|"Sem interesse"}] : [];
   }));
   return <section className="space-y-5">
+    <LocalQwenPanel />
     <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">{[["Vendas fechadas",metrics.won],["Sem interesse",metrics.lost],["Em aberto",metrics.pending],["Conversão concluída",metrics.rate===null?"—":(metrics.rate*100).toFixed(1)+"%"]].map(([label,value])=><div key={label} className="bg-[#101d30] border border-slate-800 rounded-xl p-5"><p className="text-xs text-slate-400">{label}</p><p className="text-3xl font-semibold mt-3">{value}</p></div>)}</div>
     <p className="text-xs text-slate-400">Resultados calculados a partir das etapas registradas no CRM; conversão = fechados / (fechados + sem interesse). Leads sem resposta continuam em aberto.</p>
     <div className="bg-[#101d30] border border-slate-800 rounded-xl p-5"><h2 className="font-semibold mb-4">Aprendizado por segmento</h2><p className="text-xs text-slate-400 mb-4">Ranking baseado em desfechos registrados, com suavização estatística e mínimo de 10 desfechos para recomendar um segmento. Não representa probabilidade de venda individual.</p>{insights.map(i=><div key={i.category} className="flex flex-wrap justify-between gap-2 border-t border-slate-800 py-3 text-sm"><span>{i.category}</span><span>{i.won} ganhos · {i.lost} perdidos · {i.pending} em aberto</span><span className="text-slate-400">{i.enough?"Conversão observada: "+((i.rate??0)*100).toFixed(1)+"%":"Amostra insuficiente"}</span></div>)}{!insights.length&&<p className="text-sm text-slate-400">Registre vendas e recusas no CRM para comparar nichos.</p>}</div>
@@ -414,4 +416,58 @@ function AlertsPanel({crm,onReview}:{crm:Lead[];onReview:(l:Lead)=>void}){
   const {due,proposals}=pendingAlerts(crm);
   const unique=[...new Map([...due,...proposals].map(l=>[l.id,l])).values()];
   return <section className="bg-[#101d30] border border-slate-800 rounded-xl p-5 mb-5"><h2 className="font-semibold">Alertas da equipe</h2><p className="text-sm text-slate-400 mt-2">{due.length} lembretes vencidos · {proposals.length} propostas para acompanhar.</p>{unique.slice(0,20).map(l=><div key={l.id} className="flex justify-between border-t border-slate-800 py-2 mt-2 text-sm"><span>{l.name} · {l.stage}</span><button className="text-blue-300" onClick={()=>onReview(l)}>Revisar</button></div>)}{!unique.length&&<p className="text-xs text-slate-400 mt-2">Nenhuma ação pendente registrada. Alertas internos, sem notificações externas.</p>}</section>;
+}
+
+function LocalQwenPanel(){
+  const [category,setCategory]=useState("Clínicas");
+  const [status,setStatus]=useState("");
+  const [draft,setDraft]=useState("");
+  const [origin,setOrigin]=useState<"qwen"|"regra"|null>(null);
+  const [busy,setBusy]=useState(false);
+  const worker=useRef<Worker|null>(null);
+  const timer=useRef<ReturnType<typeof setTimeout>|null>(null);
+  const selected=useRef(category);
+  function stop(){
+    worker.current?.terminate();worker.current=null;
+    if(timer.current!==null)clearTimeout(timer.current);timer.current=null;
+  }
+  useEffect(()=>()=>{worker.current?.terminate();if(timer.current!==null)clearTimeout(timer.current);},[]);
+  function fallback(reason:string){
+    stop();setBusy(false);setOrigin("regra");
+    setDraft("Olá! Somos da Vorzeli Digital e desenvolvemos sites para empresas de "+selected.current.toLowerCase()+". Podemos entender quais informações você gostaria de apresentar aos seus clientes no site?");
+    setStatus(reason+" Foi usado o assistente por regras.");
+  }
+  function generate(){
+    const safe=qwenCategory(category);
+    if(!safe||busy)return;
+    selected.current=safe;setBusy(true);setDraft("");setOrigin(null);
+    setStatus("Preparando modelo local…");
+    try{
+      if(!worker.current){
+        worker.current=new Worker("/qwen-worker.js",{type:"module"});
+        worker.current.onmessage=({data})=>{
+          if(data?.type==="progress"&&typeof data.percent==="number")setStatus("Baixando arquivos do modelo: "+Math.max(0,Math.min(100,data.percent))+"% do arquivo atual.");
+          else if(data?.type==="generating")setStatus("Gerando rascunho no navegador…");
+          else if(data?.type==="error")fallback("Modelo local indisponível.");
+          else if(data?.type==="result"){
+            const checked=validateQwenDraft(data.text);
+            if(!checked){fallback("O rascunho da IA não passou nas verificações básicas.");return;}
+            if(timer.current!==null)clearTimeout(timer.current);timer.current=null;
+            setDraft(checked);setOrigin("qwen");setBusy(false);setStatus("Rascunho gerado localmente. Revise antes de usar.");
+          }
+        };
+        worker.current.onerror=()=>fallback("Não foi possível iniciar o modelo.");
+      }
+      timer.current=setTimeout(()=>fallback("Tempo máximo do modelo atingido."),180000);
+      worker.current.postMessage({category:safe});
+    }catch{fallback("Seu navegador não conseguiu iniciar o modelo.");}
+  }
+  return <section className="bg-[#101d30] border border-slate-800 rounded-xl p-5 space-y-3">
+    <h2 className="font-semibold">IA local · Qwen experimental</h2>
+    <p className="text-sm text-slate-400">Gera rascunhos comerciais para clientes que solicitaram informações, sem chave de API. O primeiro uso baixa cerca de 512 MB de pesos, além do motor de execução. Pode ser lento em computadores modestos. A execução é local, exige a página aberta e não recebe nomes, contatos, mensagens pessoais ou dados do CRM. Os downloads usam servidores externos; não enviamos prompts de clientes a uma API.</p>
+    <label className="block text-sm">Segmento<select className={input} value={category} disabled={busy} onChange={e=>setCategory(e.target.value)}>{Object.keys(CATEGORIES).map(c=><option key={c}>{c}</option>)}</select></label>
+    <div className="flex flex-wrap gap-2"><button disabled={busy} className="bg-blue-600 rounded-lg px-3 py-2 text-sm disabled:opacity-50" onClick={generate}>Carregar Qwen e gerar rascunho</button>{busy&&<button className="border border-slate-700 rounded-lg px-3 py-2 text-sm" onClick={()=>fallback("Geração cancelada.")}>Cancelar</button>}</div>
+    <p role="status" className="text-sm text-slate-400">{status}</p>
+    {draft&&<><p className="text-xs text-blue-300">Origem: {origin==="qwen"?"Qwen2.5-0.5B local":"Regras comerciais"}. Verifique conteúdo e consentimento antes de enviar.</p><textarea className={input} rows={4} readOnly value={draft}/><button className="text-sm text-blue-300" onClick={async()=>{try{await navigator.clipboard.writeText(draft);setStatus("Rascunho copiado para revisão.");}catch{setStatus("Selecione e copie o texto manualmente.");}}}>Copiar rascunho</button></>}
+  </section>;
 }

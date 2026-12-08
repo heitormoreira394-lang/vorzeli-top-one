@@ -19,3 +19,36 @@ export function proposalDraft(input: {name: string; scope: string; price: string
   if (!name || !scope || !price || !deadline) return "";
   return "Proposta preliminar — Vorzeli Digital\nEmpresa: " + name + "\nEscopo: " + scope + "\nInvestimento: " + price + "\nPrazo estimado: " + deadline + "\nA contratação depende da confirmação da equipe e da aprovação do cliente. Podemos encaminhar para revisão?";
 }
+
+export type SalesOutcome = { category: string; stage: string };
+export function salesMetrics(leads: SalesOutcome[]) {
+  const won = leads.filter(l => l.stage === "Fechado").length;
+  const lost = leads.filter(l => l.stage === "Sem interesse").length;
+  const pending = leads.length - won - lost;
+  return { won, lost, pending, total: leads.length, decided: won + lost, rate: won + lost ? won / (won + lost) : null };
+}
+export function segmentInsights(leads: SalesOutcome[]) {
+  const groups = new Map<string, SalesOutcome[]>();
+  for (const lead of leads) groups.set(lead.category, [...(groups.get(lead.category) ?? []), lead]);
+  return [...groups].map(([category, items]) => {
+    const m = salesMetrics(items);
+    // Beta(1,1) smoothing; do not rank tiny samples as proven.
+    return { category, ...m, adjusted: (m.won + 1) / (m.decided + 2), enough: m.decided >= 10 };
+  }).sort((a,b) => Number(b.enough)-Number(a.enough) || b.adjusted-a.adjusted || b.decided-a.decided);
+}
+export type ApproachOutcome = "Fechado" | "Sem interesse";
+export const APPROACHES = ["Diagnóstico digital", "Benefício para clientes", "Pergunta consultiva"] as const;
+export type Approach = typeof APPROACHES[number];
+export function approachDraft(name: string, approach: Approach) {
+  const opening = "Olá, equipe da " + name + "! Sou da Vorzeli Digital.";
+  if (approach === "Diagnóstico digital") return opening + " Podemos revisar a presença digital da sua empresa e mostrar oportunidades de melhoria? Sem compromisso.";
+  if (approach === "Benefício para clientes") return opening + " Desenvolvemos sites para facilitar que clientes encontrem serviços, horários e canais de contato. Gostaria de conhecer uma ideia?";
+  return opening + " Como seus clientes encontram informações sobre seus serviços hoje? Se fizer sentido, podemos conversar sobre um site.";
+}
+export function approachInsights(items: { approach: Approach; outcome: ApproachOutcome }[]) {
+  return APPROACHES.map(approach => {
+    const rows = items.filter(x => x.approach === approach);
+    const wins = rows.filter(x => x.outcome === "Fechado").length;
+    return { approach, wins, losses: rows.length-wins, total: rows.length, adjusted: (wins+1)/(rows.length+2), enough: rows.length>=10 };
+  }).sort((a,b)=>Number(b.enough)-Number(a.enough)||b.adjusted-a.adjusted||b.total-a.total);
+}

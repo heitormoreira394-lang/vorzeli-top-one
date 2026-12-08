@@ -3,9 +3,9 @@ export type SalesIntent = "optout" | "handoff" | "quote" | "question" | "unknown
 export type SalesReply = { intent: SalesIntent; reply: string; next: string; autoReply: boolean };
 export function salesReply(message: string): SalesReply {
   const text = message.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
-  if (/\b(parar|sair|cancelar|stop|descadastrar|nao tenho interesse|nao me contate|nao envie|nao quero|sem interesse)\b/.test(text))
+  if (/\b(parar|sair|cancelar|stop|descadastrar|nao tenho interesse|nao me contate|nao envie|nao quero|sem interesse|remova meu numero|nao mande|nao me chame|nao preciso|ja temos site)\b/.test(text))
     return { intent: "optout", reply: "", next: "Sem interesse", autoReply: false };
-  if (/\b(humano|atendente|pessoa|falar com|fechar|contratar|aceito|aprovo|aprovado|pagamento|pix|contrato)\b/.test(text))
+  if (/\b(humano|atendente|falar com|fechar|contratar|aceito|aprovo|aprovado|pagamento|pix|contrato)\b/.test(text))
     return { intent: "handoff", reply: "Aqui é o assistente virtual da Vorzeli Digital. Vou encaminhar sua solicitação à equipe para confirmar escopo, valores e próximos passos. Nenhum pagamento ou contrato é confirmado por aqui.", next: "Proposta", autoReply: false };
   if (/\b(orcamento|cotacao|preco|quanto custa|valor|proposta)\b/.test(text))
     return { intent: "quote", reply: "Olá! Sou o assistente virtual da Vorzeli Digital. Para preparar uma proposta de site, qual é o segmento da sua empresa e o que você precisa: página institucional, catálogo, agendamento ou loja virtual? A equipe confirma o valor e o prazo antes da contratação.", next: "Interessado", autoReply: true };
@@ -69,4 +69,32 @@ export function setAutoAuthorization(note: string, number: string, enabled: bool
   const result=[clean,AUTO_PREFIX+number+"|"+new Date().toISOString()].filter(Boolean).join("\n");
   if(result.length>5000)throw new Error("Observações excedem o limite.");
   return result;
+}
+
+/** Use only explicitly recorded completed negotiations, never personal chats. */
+export function recordedApproach(note: string): Approach | null {
+  const lines=note.split("\n").filter(line=>line.startsWith("Abordagem registrada: "));
+  if(lines.length!==1)return null;
+  return APPROACHES.find(a=>lines[0]==="Abordagem registrada: "+a)??null;
+}
+export function recommendedApproach(leads: (SalesOutcome & {note:string})[], category?:string): Approach | null {
+  const outcomes=leads.flatMap(l=>{
+    const approach=recordedApproach(l.note);
+    return approach && (l.stage==="Fechado" || l.stage==="Sem interesse") ? [{category:l.category,approach,outcome:l.stage as ApproachOutcome}] : [];
+  });
+  const compare=(rows:typeof outcomes)=>{
+    const ranked=approachInsights(rows).filter(x=>x.enough);
+    return ranked.length>=2 && ranked[0].adjusted>ranked[1].adjusted ? ranked[0].approach : null;
+  };
+  return (category ? compare(outcomes.filter(x=>x.category===category)) : null) ?? compare(outcomes);
+}
+export const LOSS_REASONS=["Já possui site","Sem orçamento","Não é prioridade","Não deseja contato","Outro motivo"] as const;
+export function recordLossReason(note:string,reason:string){
+  const clean=note.split("\n").filter(l=>!l.startsWith("Motivo de perda: ")).join("\n").trim();
+  if(!reason)return clean;
+  if(!(LOSS_REASONS as readonly string[]).includes(reason))throw new Error("Motivo inválido");
+  return [clean,"Motivo de perda: "+reason].filter(Boolean).join("\n");
+}
+export function lossInsights(leads:(SalesOutcome & {note:string})[]){
+  return LOSS_REASONS.map(reason=>({reason,count:leads.filter(l=>l.stage==="Sem interesse" && l.note.split("\n").includes("Motivo de perda: "+reason)).length}));
 }

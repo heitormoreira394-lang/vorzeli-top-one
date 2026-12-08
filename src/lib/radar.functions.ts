@@ -4,6 +4,8 @@ import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { searchInput, cacheKey, overpassQuery, parseElements, CACHE_TTL_MS, SEARCH_LIMIT_PER_DAY, SEARCH_LIMIT_PER_MINUTE, AI_LIMIT_PER_MONTH, deterministicAnalysis, type Company, type Analysis, type WebsiteStatus } from "./rules";
 
+import { validatedCompanies } from "./research";
+
 const emailSchema = z.string().trim().toLowerCase().email().max(254);
 
 function origin() {
@@ -72,13 +74,15 @@ export const searchCompanies = createServerFn({ method: "POST" })
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const key = cacheKey(data);
     const cached = await supabaseAdmin.from("search_cache").select("payload, fetched_at").eq("key", key).gt("expires_at", new Date().toISOString()).maybeSingle();
-    if (cached.data) return { companies: cached.data.payload as Company[], fetchedAt: cached.data.fetched_at, cached: true, source: "OpenStreetMap (cache)" };
+    const cachedCompanies = validatedCompanies(cached.data?.payload);
+    if (cached.data && cachedCompanies !== null) return { companies: cachedCompanies, fetchedAt: cached.data.fetched_at, cached: true, source: "OpenStreetMap (cache)" };
 
     // Reuse historical results only when fresh search is unavailable. Mark age explicitly.
     const historical = await supabaseAdmin.from("search_cache").select("payload, fetched_at").eq("key", key).gt("fetched_at", new Date(Date.now() - 7 * 86400000).toISOString()).maybeSingle();
     const fallback = (reason: string): SearchResult => {
-      if (historical.data && Array.isArray(historical.data.payload) && historical.data.payload.length > 0) {
-        return { companies: historical.data.payload as Company[], fetchedAt: historical.data.fetched_at, cached: true, source: "OpenStreetMap (cache histórico, até 7 dias)", error: reason + " Exibindo resultados históricos da mesma pesquisa; confira a data e confirme os dados." };
+      const previous = validatedCompanies(historical.data?.payload);
+      if (historical.data && previous?.length) {
+        return { companies: previous, fetchedAt: historical.data.fetched_at, cached: true, source: "OpenStreetMap (cache histórico, até 7 dias)", error: reason + " Exibindo resultados históricos da mesma pesquisa; confira a data e confirme os dados." };
       }
       return { companies: [], fetchedAt: "", cached: false, source: "", error: reason + " Nenhum resultado histórico disponível. Use a pesquisa externa para conferência manual." };
     };
@@ -100,8 +104,8 @@ export const searchCompanies = createServerFn({ method: "POST" })
       const { elements, endpoint } = await fetchOverpass(overpassQuery(data));
       const companies = parseElements(elements, data);
       const fetchedAt = new Date().toISOString();
-      await supabaseAdmin.from("search_cache").upsert({ key, payload: companies, fetched_at: fetchedAt, expires_at: new Date(Date.now() + CACHE_TTL_MS).toISOString() });
-      return { companies, fetchedAt, cached: false, source: "OpenStreetMap via " + new URL(endpoint).host };
+      const write = await supabaseAdmin.from("search_cache").upsert({ key, payload: companies, fetched_at: fetchedAt, expires_at: new Date(Date.now() + CACHE_TTL_MS).toISOString() });
+      return { companies, fetchedAt, cached: false, source: "OpenStreetMap via " + new URL(endpoint).host, ...(write.error ? {error:"Pesquisa concluída, mas não foi possível guardar o cache."} : {}) };
     } catch (e) {
       return fallback(e instanceof Error ? e.message : "Falha na consulta.");
     }

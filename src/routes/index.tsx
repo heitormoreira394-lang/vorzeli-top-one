@@ -245,7 +245,8 @@ function App({ userId, email }: { userId: string; email: string }) {
 function Drawer({ lead, saved, local, members, onClose, onSave, onUpdate, analyze }: { lead: Lead; saved: boolean; local: boolean; members: Member[]; onClose: () => void; onSave: (l: Lead) => void; onUpdate: (l: Lead, p: Partial<Lead>, detail?: string) => Promise<void>; analyze: (id: string) => Promise<Analysis> }) {
   const [note, setNote] = useState(lead.note); const [site, setSite] = useState(lead.website);
   const [analysis, setAnalysis] = useState<Analysis>(lead.analysis ?? deterministicAnalysis(lead));
-  const [draft, setDraft] = useState(analysis.mensagem); const [msg, setMsg] = useState(""); const [aiBusy, setAiBusy] = useState(false);
+  const [draft, setDraft] = useState(analysis.mensagem);
+  const [approachModel, setApproachModel] = useState<Approach>(APPROACHES[0]); const [msg, setMsg] = useState(""); const [aiBusy, setAiBusy] = useState(false);
   const cloudLead = saved && !local && !lead.id.startsWith("local:") && !lead.id.startsWith("new:");
   const events = useQuery({ enabled: cloudLead, queryKey: ["events", lead.id], queryFn: async () => { const { data } = await supabase.from("lead_events").select("id, detail, created_at, user_id").eq("lead_id", lead.id).order("created_at", { ascending: false }).limit(50); return data ?? []; } });
   const wa = whatsappLink(lead.whatsapp);
@@ -278,6 +279,7 @@ function Drawer({ lead, saved, local, members, onClose, onSave, onUpdate, analyz
       {!cloudLead && <p className="text-xs text-slate-500 mt-3">Salve no CRM sincronizado para usar a análise por IA.</p>}
     </div>
     <div className="mt-4 text-sm">Rascunho de mensagem (revise antes de enviar)</div>
+    <div className="flex flex-wrap gap-2 mt-2"><select aria-label="Modelo de abordagem" value={approachModel} onChange={e=>setApproachModel(e.target.value as Approach)} className={small}>{APPROACHES.map(a=><option key={a}>{a}</option>)}</select><button className="text-xs text-blue-300" onClick={()=>setDraft(approachDraft(lead.name,approachModel))}>Usar modelo</button>{saved&&canContact(lead.stage)&&<button className="text-xs text-blue-300" onClick={async()=>{const n=[...note.split("\n").filter(line=>!line.startsWith("Abordagem registrada: ")), "Abordagem registrada: "+approachModel].join("\n").trim();if(n.length>5000){setMsg("Observações excedem o limite de 5000 caracteres.");return;}setNote(n);await onUpdate(lead,{note:n},"Modelo de abordagem registrado: "+approachModel);}}>Registrar modelo utilizado</button>}</div>
     <textarea className="w-full bg-[#09111f] border border-slate-700 rounded p-3 mt-2 text-sm min-h-32" value={draft} onChange={e => setDraft(e.target.value)} />
     {canContact(lead.stage) ? <div className="flex flex-wrap gap-2 mt-3">
       <button className="border border-slate-700 rounded-lg px-3 py-2" onClick={async () => { try { await navigator.clipboard.writeText(draft); setMsg("Mensagem copiada."); } catch { setMsg("Não foi possível copiar."); } }}>Copiar mensagem</button>

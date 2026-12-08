@@ -2,8 +2,10 @@ import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { agentDay, agentTargets, shortlist, type AgentReport } from "./agent";
 import { cacheKey, overpassQuery, parseElements, CACHE_TTL_MS, type Company } from "./rules";
 import { validatedCompanies } from "./research";
+import { readQueue, mergeQueue, prepareQueue, commercialReport, type Outcome } from "./commercial-queue";
 const configKey=(ws:string)=>"agent:config:"+ws;
 const reportKey=(ws:string)=>"agent:report:"+ws;
+const queueKey=(ws:string)=>"agent:queue:"+ws;
 const DAY=86400000;
 const encoder=new TextEncoder();
 const hex=(b:Uint8Array)=>Array.from(b,v=>v.toString(16).padStart(2,"0")).join("");
@@ -30,6 +32,20 @@ export async function agentStatus(ws:string){
   if(result.error)throw Error("Falha ao consultar relatório.");
   return {enabled,report:(result.data?.payload as unknown as AgentReport|null)??null};
 }
+export async function getCommercialQueue(ws:string){
+  const q=await supabaseAdmin.from("search_cache").select("payload").eq("key",queueKey(ws)).maybeSingle();
+  if(q.error)throw Error("Falha ao carregar fila.");
+  const ids=new Set<string>();const outcomes:Outcome[]=[];
+  for(let page=0;page<20;page++){
+    const r=await supabaseAdmin.from("leads").select("source_id,category,stage,note").eq("workspace_id",ws).order("id").range(page*500,page*500+499);
+    if(r.error||!r.data)throw Error("Falha ao conferir CRM.");
+    r.data.forEach(l=>{ids.add(l.source_id);outcomes.push({category:l.category,stage:l.stage,note:l.note});});
+    if(r.data.length<500)break;
+    if(page===19)throw Error("CRM acima do limite de revisão automática.");
+  }
+  const queue=mergeQueue(readQueue(q.data?.payload),[],ids);
+  return {items:prepareQueue(queue,outcomes),summary:commercialReport(outcomes,queue)};
+}
 export async function runDailyResearch(ws:string):Promise<{state:string;report?:AgentReport}>{
   const now=new Date(), day=agentDay(now), targets=agentTargets(now); let target=targets[0];
   const membership=await supabaseAdmin.from("workspace_members").select("user_id").eq("workspace_id",ws).eq("role","owner").limit(1);
@@ -42,11 +58,11 @@ export async function runDailyResearch(ws:string):Promise<{state:string;report?:
   }
   if(claim.error)throw Error("Falha ao reservar execução.");
   // Exclude CRM leads, including refusals. If pagination cannot establish the set, fail closed.
-  const ids=new Set<string>(); let crmOk=true;
+  const ids=new Set<string>(); const outcomes:Outcome[]=[]; let crmOk=true;
   for(let page=0;page<20;page++){
-    const r=await supabaseAdmin.from("leads").select("source_id").eq("workspace_id",ws).order("id").range(page*500,page*500+499);
+    const r=await supabaseAdmin.from("leads").select("source_id,category,stage,note").eq("workspace_id",ws).order("id").range(page*500,page*500+499);
     if(r.error||!r.data){crmOk=false;break;}
-    r.data.forEach(l=>ids.add(l.source_id));
+    r.data.forEach(l=>{ids.add(l.source_id);outcomes.push({category:l.category,stage:l.stage,note:l.note});});
     if(r.data.length<500)break;
     if(page===19)crmOk=false;
   }
@@ -83,6 +99,14 @@ export async function runDailyResearch(ws:string):Promise<{state:string;report?:
   if(!crmOk)warning="Não foi possível confirmar os leads existentes; fila bloqueada para evitar duplicatas.";
   if(crmOk&&source&&!shortlist(companies,ids).length&&!warning) warning="Nenhuma oportunidade nova nesta rodada; os dados não provam ausência de empresas na cidade.";
   const report:AgentReport={day,...target,attempted,fetchedAt,source,found:companies.length,companies:crmOk?shortlist(companies,ids):[],status:!source||!crmOk?"failed":warning?"partial":"ok",...(warning?{warning}:{})};
+  if(crmOk){
+    const old=await supabaseAdmin.from("search_cache").select("payload").eq("key",queueKey(ws)).maybeSingle();
+    if(old.error)throw Error("Falha ao recuperar fila.");
+    const queue=mergeQueue(readQueue(old.data?.payload),report.companies.map(company=>({company,day,fetchedAt,source})),ids,now.getTime());
+    const q=await supabaseAdmin.from("search_cache").upsert({key:queueKey(ws),payload:queue,fetched_at:now.toISOString(),expires_at:new Date(now.getTime()+14*DAY).toISOString()});
+    if(q.error)throw Error("Falha ao persistir fila.");
+    report.commercial=commercialReport(outcomes,queue);
+  }
   const saved=await supabaseAdmin.from("search_cache").upsert({key:reportKey(ws),payload:report,fetched_at:now.toISOString(),expires_at:new Date(now.getTime()+7*DAY).toISOString()});
   if(saved.error)throw Error("Falha ao salvar relatório.");
   return {state:report.status,report};

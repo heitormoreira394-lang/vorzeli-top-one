@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { salesMetrics, segmentInsights, salesReply, proposalDraft, APPROACHES, approachDraft, approachInsights, type Approach } from "@/lib/sales";
+import { salesMetrics, segmentInsights, salesReply, proposalDraft, APPROACHES, approachDraft, approachInsights, autoAuthorization, setAutoAuthorization, type Approach } from "@/lib/sales";
 import { useEffect, useMemo, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -250,6 +250,7 @@ function Drawer({ lead, saved, local, members, onClose, onSave, onUpdate, analyz
   const cloudLead = saved && !local && !lead.id.startsWith("local:") && !lead.id.startsWith("new:");
   const events = useQuery({ enabled: cloudLead, queryKey: ["events", lead.id], queryFn: async () => { const { data } = await supabase.from("lead_events").select("id, detail, created_at, user_id").eq("lead_id", lead.id).order("created_at", { ascending: false }).limit(50); return data ?? []; } });
   const wa = whatsappLink(lead.whatsapp);
+  const autoAllowed = Boolean(wa && autoAuthorization(lead.note,wa)!==null && !["Fechado","Sem interesse"].includes(lead.stage));
   return <div className="fixed inset-0 bg-black/60 z-50 flex justify-end" onClick={onClose}><section role="dialog" aria-modal="true" aria-label="Análise de oportunidade" onClick={e => e.stopPropagation()} className="bg-[#101d30] w-full max-w-lg h-full overflow-y-auto p-6 border-l border-slate-700">
     <button onClick={onClose} className="float-right text-slate-300">Fechar ×</button>
     <div className="text-xs text-blue-400 uppercase tracking-widest mt-8">Análise de oportunidade</div>
@@ -270,6 +271,7 @@ function Drawer({ lead, saved, local, members, onClose, onSave, onUpdate, analyz
       </div>}
       <label className="text-sm block mt-4">Observações<textarea maxLength={5000} className="w-full bg-[#09111f] border border-slate-700 rounded p-2 mt-2" value={note} onChange={e => setNote(e.target.value)} onBlur={() => note !== lead.note && void onUpdate(lead, { note }, "Observação atualizada")} /></label>
     </>}
+    {cloudLead && wa && <div className="mt-5 rounded-xl border border-slate-700 p-4 text-sm"><div className="font-semibold">Privacidade do WhatsApp</div><p className="text-xs text-slate-400 mt-2">Conversas pessoais ficam bloqueadas por padrão. Autorize somente uma empresa que concordou com atendimento comercial automatizado. A API não identifica chats arquivados; revogue aqui antes de arquivar um contato autorizado.</p><label className="flex gap-2 items-start mt-3"><input type="checkbox" checked={autoAllowed} disabled={["Fechado","Sem interesse"].includes(lead.stage)} onChange={async e=>{try{const next=setAutoAuthorization(note,wa,e.target.checked);setNote(next);await onUpdate(lead,{note:next},e.target.checked?"Atendimento comercial autorizado individualmente":"Atendimento automático desativado");}catch{setMsg("Não foi possível atualizar a autorização.");}}}/> Este contato comercial autorizou atendimento automático</label></div>}
     <div className="mt-6 bg-[#09111f] rounded-xl p-4 text-sm">
       <div className="flex justify-between items-center"><span className="flex gap-2 items-center"><Sparkles size={16} /> Análise · <span className={analysis.origem === "ia" ? "text-violet-300" : "text-slate-300"}>{analysis.origem === "ia" ? "IA (" + (analysis.modelo ?? "") + ")" : "Regras (determinística)"}</span></span>
         {cloudLead && <button disabled={aiBusy} className="text-xs text-blue-300 disabled:opacity-50" onClick={async () => { setAiBusy(true); setMsg(""); try { const a = await analyze(lead.id); setAnalysis(a); setDraft(a.mensagem); } catch { setMsg("Falha na análise."); } finally { setAiBusy(false); } }}>{aiBusy ? "Analisando…" : "Analisar com IA"}</button>}</div>

@@ -54,6 +54,10 @@ export default {
         const { whatsappWebhook } = await import("./lib/whatsapp.server");
         return await whatsappWebhook(request);
       }
+      if (new URL(request.url).pathname === "/api/agent/research") {
+        const {agentEndpoint}=await import("./lib/agent.server");
+        return await agentEndpoint(request);
+      }
       const handler = await getServerEntry();
       const response = await handler.fetch(request, env, ctx);
       return await normalizeCatastrophicSsrResponse(response);

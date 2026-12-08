@@ -1,5 +1,5 @@
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
-import { salesReply } from "./sales";
+import { salesReply, autoAuthorization, setAutoAuthorization } from "./sales";
 import { whatsappLink } from "./rules";
 
 const DAY = 86_400_000;
@@ -50,17 +50,20 @@ async function processMessage(m: Incoming) {
   if (typeof m.id!=="string" || m.id.length>300 || !/^\d{10,15}$/.test(m.from) || m.type!=="text" || typeof m.text?.body!=="string") return;
   const timestamp = Number(m.timestamp)*1000;
   if (!Number.isFinite(timestamp) || timestamp > Date.now()+60_000 || Date.now()-timestamp > DAY) return;
-  if (!await claim(ws+"|event|"+m.id)) return;
+  // Do not persist event metadata or inspect message text before checking the commercial allowlist.
   // Only an explicit, unambiguous WhatsApp number in a saved CRM lead can
   // receive automated replies. Public phone listings alone are not consent.
-  const rows = await supabaseAdmin.from("leads").select("id, stage, whatsapp").eq("workspace_id",ws).neq("whatsapp","").limit(5000);
+  const rows = await supabaseAdmin.from("leads").select("id, stage, whatsapp, note").eq("workspace_id",ws).neq("whatsapp","").limit(5000);
   if (rows.error) throw new Error("WhatsApp CRM lookup failed");
   const matches = (rows.data??[]).filter(l=>whatsappLink(l.whatsapp)===m.from);
   if (matches.length!==1) return;
   const lead=matches[0];
+  const authorizedAt=autoAuthorization(lead.note,m.from);
+  if(authorizedAt===null || timestamp<authorizedAt || lead.stage==="Sem interesse" || lead.stage==="Fechado") return;
+  if (!await claim(ws+"|event|"+m.id)) return;
   const decision=salesReply(m.text.body.slice(0,4000));
   if (decision.intent==="optout") {
-    await supabaseAdmin.from("leads").update({stage:"Sem interesse"}).eq("workspace_id",ws).eq("id",lead.id);
+    await supabaseAdmin.from("leads").update({stage:"Sem interesse",note:setAutoAuthorization(lead.note,m.from,false)}).eq("workspace_id",ws).eq("id",lead.id);
     return;
   }
   if (["Sem interesse","Fechado","Proposta"].includes(lead.stage)) return;
@@ -75,8 +78,8 @@ async function processMessage(m: Incoming) {
   // One automated qualification response per saved lead. Subsequent messages
   // go to the human team; no marketing template or unsolicited send path.
   if (!await claim(ws+"|qualification|"+lead.id)) return;
-  const latest=await supabaseAdmin.from("leads").select("stage").eq("workspace_id",ws).eq("id",lead.id).maybeSingle();
-  if (latest.error || !latest.data || ["Sem interesse","Fechado","Proposta"].includes(latest.data.stage)) return;
+  const latest=await supabaseAdmin.from("leads").select("stage, note, whatsapp").eq("workspace_id",ws).eq("id",lead.id).maybeSingle();
+  if (latest.error || !latest.data || ["Sem interesse","Fechado","Proposta"].includes(latest.data.stage) || whatsappLink(latest.data.whatsapp)!==m.from || autoAuthorization(latest.data.note,m.from)===null) return;
   const response=await fetch("https://graph.facebook.com/"+env("WA_GRAPH_VERSION")+"/"+env("WA_PHONE_NUMBER_ID")+"/messages",{
     method:"POST",
     headers:{"Authorization":"Bearer "+env("WA_ACCESS_TOKEN"),"Content-Type":"application/json"},

@@ -197,3 +197,11 @@ export const saveCatalog=createServerFn({method:"POST"}).middleware([requireSupa
     if(r.error)throw Error("Falha ao salvar catálogo.");
     return packages;
   });
+
+export const getPreparedQueue=createServerFn({method:"POST"}).middleware([requireSupabaseAuth])
+  .inputValidator(d=>z.object({workspaceId:z.string().uuid()}).parse(d))
+  .handler(async({data,context})=>{
+    await requireMember(context.supabase,data.workspaceId,context.userId);
+    const {getCommercialQueue}=await import("./agent.server");
+    return getCommercialQueue(data.workspaceId);
+  });

@@ -57,9 +57,9 @@ const AUTO_PREFIX = "VORZELI_ATENDIMENTO_AUTORIZADO: ";
 export function autoAuthorization(note: string, number: string, now = Date.now()): number | null {
   const lines = note.split("\n").filter(l=>l.startsWith(AUTO_PREFIX));
   if(lines.length!==1) return null;
-  const parts=lines[0].slice(AUTO_PREFIX.length).split("|");
+  const parts=(lines[0] ?? "").slice(AUTO_PREFIX.length).split("|");
   if(parts.length!==2 || parts[0]!==number || !/^\d{12,15}$/.test(number)) return null;
-  const date=Date.parse(parts[1]);
+  const date=Date.parse(parts[1] ?? "");
   return Number.isFinite(date) && date<=now ? date : null;
 }
 export function setAutoAuthorization(note: string, number: string, enabled: boolean): string {
@@ -84,7 +84,8 @@ export function recommendedApproach(leads: (SalesOutcome & {note:string})[], cat
   });
   const compare=(rows:typeof outcomes)=>{
     const ranked=approachInsights(rows).filter(x=>x.enough);
-    return ranked.length>=2 && ranked[0].adjusted>ranked[1].adjusted ? ranked[0].approach : null;
+    const [best,second]=ranked;
+    return best && second && best.adjusted>second.adjusted ? best.approach : null;
   };
   return (category ? compare(outcomes.filter(x=>x.category===category)) : null) ?? compare(outcomes);
 }

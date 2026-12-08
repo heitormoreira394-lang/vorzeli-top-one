@@ -205,3 +205,22 @@ export const getPreparedQueue=createServerFn({method:"POST"}).middleware([requir
     const {getCommercialQueue}=await import("./agent.server");
     return getCommercialQueue(data.workspaceId);
   });
+
+export const getInquiries=createServerFn({method:"POST"}).middleware([requireSupabaseAuth])
+ .inputValidator(d=>z.object({workspaceId:z.string().uuid()}).parse(d))
+ .handler(async({data,context})=>{
+  await requireMember(context.supabase,data.workspaceId,context.userId);
+  const {listInquiries}=await import("./inquiry.server");return listInquiries(data.workspaceId);
+ });
+export const configureInquiry=createServerFn({method:"POST"}).middleware([requireSupabaseAuth])
+ .inputValidator(d=>z.object({workspaceId:z.string().uuid(),enabled:z.boolean()}).parse(d))
+ .handler(async({data,context})=>{
+  if(await requireMember(context.supabase,data.workspaceId,context.userId)!=="owner")throw Error("Somente o proprietário.");
+  const {setInquiryEnabled}=await import("./inquiry.server");return setInquiryEnabled(data.workspaceId,data.enabled);
+ });
+export const changeInquiry=createServerFn({method:"POST"}).middleware([requireSupabaseAuth])
+ .inputValidator(d=>z.object({workspaceId:z.string().uuid(),key:z.string().max(150),status:z.enum(["Em atendimento","Concluído","Excluir"])}).parse(d))
+ .handler(async({data,context})=>{
+  await requireMember(context.supabase,data.workspaceId,context.userId);
+  const {updateInquiry}=await import("./inquiry.server");await updateInquiry(data.workspaceId,data.key,data.status);return {ok:true};
+ });

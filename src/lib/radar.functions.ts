@@ -1,0 +1,119 @@
+import { createServerFn } from "@tanstack/react-start";
+import { getRequestHeader } from "@tanstack/react-start/server";
+import { z } from "zod";
+import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { searchInput, cacheKey, overpassQuery, parseElements, CACHE_TTL_MS, SEARCH_LIMIT_PER_DAY, SEARCH_LIMIT_PER_MINUTE, AI_LIMIT_PER_MONTH, deterministicAnalysis, type Company, type Analysis, type WebsiteStatus } from "./rules";
+
+const emailSchema = z.string().trim().toLowerCase().email().max(254);
+
+function origin() {
+  const o = getRequestHeader("origin") ?? "";
+  return /^https?:\/\/[a-z0-9.-]+(:\d+)?$/i.test(o) ? o : undefined;
+}
+
+export const getBootstrapStatus = createServerFn({ method: "GET" }).handler(async () => {
+  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+  const { count, error } = await supabaseAdmin.from("workspaces").select("id", { count: "exact", head: true });
+  if (error) throw new Error("Falha ao verificar configuração.");
+  return { open: (count ?? 0) === 0 };
+});
+
+/** One-time setup: only works while no workspace exists. Sends an invite; the invitee becomes owner. */
+export const bootstrapOwner = createServerFn({ method: "POST" })
+  .inputValidator((d) => z.object({ email: emailSchema, workspace: z.string().trim().min(1).max(80) }).parse(d))
+  .handler(async ({ data }) => {
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { count } = await supabaseAdmin.from("workspaces").select("id", { count: "exact", head: true });
+    if ((count ?? 0) > 0) return { ok: false, message: "A configuração inicial já foi concluída. Peça um convite ao dono do workspace." };
+    const redirectTo = origin() ? origin() + "/reset-password" : undefined;
+    const inv = await supabaseAdmin.auth.admin.inviteUserByEmail(data.email, redirectTo ? { redirectTo } : {});
+    if (inv.error || !inv.data.user) { console.error("[bootstrap]", inv.error); return { ok: false, message: "Não foi possível enviar o convite agora." }; }
+    const ws = await supabaseAdmin.from("workspaces").insert({ name: data.workspace }).select("id").single();
+    if (ws.error) throw new Error("Falha ao criar workspace.");
+    const { count: after } = await supabaseAdmin.from("workspaces").select("id", { count: "exact", head: true });
+    if ((after ?? 0) > 1) { await supabaseAdmin.from("workspaces").delete().eq("id", ws.data.id); return { ok: false, message: "Outro workspace foi criado ao mesmo tempo." }; }
+    await supabaseAdmin.from("workspace_members").insert({ workspace_id: ws.data.id, user_id: inv.data.user.id, role: "owner", email: data.email });
+    return { ok: true, message: "Convite enviado. Abra o e-mail para definir sua senha." };
+  });
+
+import type { SupabaseClient } from "@supabase/supabase-js";
+import type { Database } from "@/integrations/supabase/types";
+async function requireMember(supabase: SupabaseClient<Database>, workspaceId: string, userId: string) {
+  const { data } = await supabase.from("workspace_members").select("role").eq("workspace_id", workspaceId).eq("user_id", userId).maybeSingle();
+  if (!data) throw new Error("Acesso negado a este workspace.");
+  return data.role as "owner" | "member";
+}
+
+export const inviteMember = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((d) => z.object({ workspaceId: z.string().uuid(), email: emailSchema }).parse(d))
+  .handler(async ({ data, context }) => {
+    const role = await requireMember(context.supabase, data.workspaceId, context.userId);
+    if (role !== "owner") throw new Error("Somente o dono pode convidar membros.");
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const redirectTo = origin() ? origin() + "/reset-password" : undefined;
+    const inv = await supabaseAdmin.auth.admin.inviteUserByEmail(data.email, redirectTo ? { redirectTo } : {});
+    if (inv.error || !inv.data.user) {
+      console.error("[invite]", inv.error);
+      return { ok: false, message: "Não foi possível convidar (o e-mail pode já ter conta). Nenhum acesso foi concedido." };
+    }
+    const ins = await supabaseAdmin.from("workspace_members").upsert({ workspace_id: data.workspaceId, user_id: inv.data.user.id, role: "member", email: data.email }, { onConflict: "workspace_id,user_id", ignoreDuplicates: true });
+    if (ins.error) throw new Error("Falha ao registrar membro.");
+    return { ok: true, message: "Convite enviado para " + data.email + "." };
+  });
+
+export type SearchResult = { companies: Company[]; fetchedAt: string; cached: boolean; source: string; error?: string };
+
+export const searchCompanies = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((d) => searchInput.parse(d))
+  .handler(async ({ data, context }): Promise<SearchResult> => {
+    await requireMember(context.supabase, data.workspaceId, context.userId);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const key = cacheKey(data);
+    const cached = await supabaseAdmin.from("search_cache").select("payload, fetched_at").eq("key", key).gt("expires_at", new Date().toISOString()).maybeSingle();
+    if (cached.data) return { companies: cached.data.payload as Company[], fetchedAt: cached.data.fetched_at, cached: true, source: "OpenStreetMap (cache)" };
+
+    const minuteAgo = new Date(Date.now() - 60_000).toISOString();
+    const dayAgo = new Date(Date.now() - 86_400_000).toISOString();
+    const [m, d] = await Promise.all([
+      context.supabase.from("usage_log").select("id", { count: "exact", head: true }).eq("workspace_id", data.workspaceId).eq("user_id", context.userId).eq("kind", "search").gt("created_at", minuteAgo),
+      context.supabase.from("usage_log").select("id", { count: "exact", head: true }).eq("workspace_id", data.workspaceId).eq("kind", "search").gt("created_at", dayAgo),
+    ]);
+    if ((m.count ?? 0) >= SEARCH_LIMIT_PER_MINUTE) return { companies: [], fetchedAt: "", cached: false, source: "", error: `Limite de ${SEARCH_LIMIT_PER_MINUTE} buscas novas por minuto. Aguarde um pouco.` };
+    if ((d.count ?? 0) >= SEARCH_LIMIT_PER_DAY) return { companies: [], fetchedAt: "", cached: false, source: "", error: `Limite diário de ${SEARCH_LIMIT_PER_DAY} buscas novas do workspace atingido.` };
+    await context.supabase.from("usage_log").insert({ workspace_id: data.workspaceId, user_id: context.userId, kind: "search" });
+
+    const { fetchOverpass } = await import("./radar.server");
+    try {
+      const { elements, endpoint } = await fetchOverpass(overpassQuery(data));
+      const companies = parseElements(elements, data);
+      const fetchedAt = new Date().toISOString();
+      await supabaseAdmin.from("search_cache").upsert({ key, payload: companies, fetched_at: fetchedAt, expires_at: new Date(Date.now() + CACHE_TTL_MS).toISOString() });
+      return { companies, fetchedAt, cached: false, source: "OpenStreetMap via " + new URL(endpoint).host };
+    } catch (e) {
+      return { companies: [], fetchedAt: "", cached: false, source: "", error: e instanceof Error ? e.message : "Falha na consulta." };
+    }
+  });
+
+export const analyzeLead = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((d) => z.object({ leadId: z.string().uuid() }).parse(d))
+  .handler(async ({ data, context }): Promise<Analysis> => {
+    const { data: lead } = await context.supabase.from("leads").select("*").eq("id", data.leadId).maybeSingle();
+    if (!lead) throw new Error("Lead não encontrado ou sem acesso.");
+    const evidence = { name: lead.name, city: lead.city, category: lead.category, website: lead.website, websiteStatus: lead.website_status as WebsiteStatus, phone: lead.phone, whatsapp: lead.whatsapp, hours: lead.hours, sourceUrl: lead.source_url };
+    const monthStart = new Date(); monthStart.setUTCDate(1); monthStart.setUTCHours(0, 0, 0, 0);
+    const { count } = await context.supabase.from("usage_log").select("id", { count: "exact", head: true }).eq("workspace_id", lead.workspace_id).eq("kind", "ai").gt("created_at", monthStart.toISOString());
+    let analysis: Analysis;
+    if ((count ?? 0) >= AI_LIMIT_PER_MONTH) {
+      analysis = deterministicAnalysis(evidence, `Limite interno de ${AI_LIMIT_PER_MONTH} análises de IA por mês atingido; usada análise por regras.`);
+    } else {
+      await context.supabase.from("usage_log").insert({ workspace_id: lead.workspace_id, user_id: context.userId, kind: "ai" });
+      const { aiAnalysis } = await import("./radar.server");
+      analysis = await aiAnalysis(evidence);
+    }
+    await context.supabase.from("leads").update({ ai_analysis: analysis as never }).eq("id", lead.id);
+    await context.supabase.from("lead_events").insert({ workspace_id: lead.workspace_id, lead_id: lead.id, user_id: context.userId, detail: analysis.origem === "ia" ? "Análise gerada por IA (" + (analysis.modelo ?? "") + ")" : "Análise por regras" });
+    return analysis;
+  });

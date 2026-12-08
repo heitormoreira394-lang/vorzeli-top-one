@@ -175,3 +175,25 @@ export const runAgentNow = createServerFn({method:"POST"})
     const {runDailyResearch}=await import("./agent.server");
     return runDailyResearch(data.workspaceId);
   });
+
+export const getCatalog=createServerFn({method:"POST"}).middleware([requireSupabaseAuth])
+  .inputValidator(d=>z.object({workspaceId:z.string().uuid()}).parse(d))
+  .handler(async({data,context})=>{
+    await requireMember(context.supabase,data.workspaceId,context.userId);
+    const {supabaseAdmin}=await import("@/integrations/supabase/client.server");
+    const {catalogSchema}=await import("./catalog");
+    const r=await supabaseAdmin.from("search_cache").select("payload").eq("key","catalog:"+data.workspaceId).maybeSingle();
+    if(r.error)throw Error("Falha ao consultar catálogo.");
+    return catalogSchema.parse(r.data?.payload??[]);
+  });
+export const saveCatalog=createServerFn({method:"POST"}).middleware([requireSupabaseAuth])
+  .inputValidator(d=>z.object({workspaceId:z.string().uuid(),packages:z.unknown()}).parse(d))
+  .handler(async({data,context})=>{
+    if(await requireMember(context.supabase,data.workspaceId,context.userId)!=="owner")throw Error("Somente o proprietário.");
+    const {catalogSchema}=await import("./catalog");
+    const packages=catalogSchema.parse(data.packages);
+    const {supabaseAdmin}=await import("@/integrations/supabase/client.server");
+    const r=await supabaseAdmin.from("search_cache").upsert({key:"catalog:"+data.workspaceId,payload:packages,fetched_at:new Date().toISOString(),expires_at:new Date(Date.now()+365*86400000).toISOString()});
+    if(r.error)throw Error("Falha ao salvar catálogo.");
+    return packages;
+  });

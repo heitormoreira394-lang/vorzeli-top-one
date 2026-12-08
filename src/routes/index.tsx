@@ -1,4 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { salesMetrics, segmentInsights, salesReply, proposalDraft, APPROACHES, approachDraft, approachInsights, type Approach } from "@/lib/sales";
 import { useEffect, useMemo, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -95,12 +96,15 @@ function App({ userId, email }: { userId: string; email: string }) {
   const [result, setResult] = useState<SearchResult | null>(null); const [busy, setBusy] = useState(false); const [status, setStatus] = useState("");
   const [f, setF] = useState({ noSite: true, whatsapp: false, hours: false, onlyNew: true, name: "", stage: "Todos", owner: "Todos", due: false, sort: "score" });
   const [selected, setSelected] = useState<Lead | null>(null);
+  const [multi, setMulti] = useState(false);
+  const metrics = salesMetrics(crm);
+  const insights = segmentInsights(crm);
 
   async function discover(e: React.FormEvent) {
     e.preventDefault(); if (busy) return;
     if (!ws) { setStatus("A busca exige login em um workspace (servidor autenticado)."); return; }
     setBusy(true); setStatus("Consultando OpenStreetMap…"); setResult(null);
-    try { const r = await search({ data: { workspaceId: ws, city: city.trim(), uf, category } }); setResult(r); setStatus(r.error ?? `${r.companies.length} empresas na fonte (${r.source}, consultado em ${fmt(r.fetchedAt)}). Ausência de site na fonte exige conferência.`); }
+    try { if (!multi) { const r = await search({ data: { workspaceId: ws, city: city.trim(), uf, category } }); setResult(r); setStatus(r.error ?? `${r.companies.length} empresas na fonte (${r.source}, consultado em ${fmt(r.fetchedAt)}). Ausência de site na fonte exige conferência.`); } else { const targets = [category, ...Object.keys(CATEGORIES).filter(c => c !== category)].slice(0, 3); const unique = new Map<string, Company>(); const failures: string[] = []; let fetchedAt = ""; for (const [i, target] of targets.entries()) { setStatus(`Consultando segmento ${i+1}/${targets.length}: ${target}…`); try { const r = await search({ data: { workspaceId: ws, city: city.trim(), uf, category: target } }); if (r.error) failures.push(target + ": " + r.error); else { r.companies.forEach(c => { if (!unique.has(c.sourceId)) unique.set(c.sourceId,c); }); if (r.fetchedAt > fetchedAt) fetchedAt = r.fetchedAt; } } catch { failures.push(target + ": falha na consulta"); } } setResult({ companies: [...unique.values()], fetchedAt, cached: false, source: "OpenStreetMap · múltiplos segmentos" }); setStatus(`${unique.size} empresas únicas em ${targets.length-failures.length}/${targets.length} segmentos. ${failures.length ? "Falhas: " + failures.join(" | ") : "Confira a presença digital antes de contatar."}`); } }
     catch (err) { setStatus(err instanceof Error && /inválid/i.test(err.message) ? "Parâmetros inválidos." : "Falha na consulta. Tente novamente."); } finally { setBusy(false); }
   }
 
@@ -157,7 +161,7 @@ function App({ userId, email }: { userId: string; email: string }) {
     <div className="flex min-h-screen flex-col md:flex-row">
       <aside className="md:w-60 shrink-0 border-b md:border-b-0 md:border-r border-slate-800 bg-[#0d1727] p-5">
         <div className="flex items-center gap-3 mb-6 md:mb-10"><div className="rounded-xl bg-blue-600 p-2"><Radar size={25} /></div><div className="text-xl font-bold tracking-tight">vorzeli<span className="text-blue-400">.</span><div className="text-[10px] uppercase tracking-[.3em] text-slate-400">Digital / Radar</div></div></div>
-        <nav className="flex md:flex-col gap-2 overflow-x-auto">{([["Radar", Search], ["CRM", Users], ["Visão geral", LayoutDashboard], ["Equipe", UserPlus]] as const).map(([label, I]) => <button key={label} onClick={() => setTab(label)} className={"flex shrink-0 items-center gap-3 rounded-lg px-3 py-3 text-sm text-left " + (tab === label ? "bg-blue-600/20 text-blue-300" : "text-slate-400 hover:bg-slate-800")}><I size={18} />{label}</button>)}</nav>
+        <nav className="flex md:flex-col gap-2 overflow-x-auto">{([["Radar", Search], ["CRM", Users], ["Visão geral", LayoutDashboard], ["Equipe", UserPlus], ["Comercial", Sparkles]] as const).map(([label, I]) => <button key={label} onClick={() => setTab(label)} className={"flex shrink-0 items-center gap-3 rounded-lg px-3 py-3 text-sm text-left " + (tab === label ? "bg-blue-600/20 text-blue-300" : "text-slate-400 hover:bg-slate-800")}><I size={18} />{label}</button>)}</nav>
         <div className="mt-8 space-y-3 text-xs text-slate-400">
           <div className="truncate">{email}</div>
           <div>{useLocal ? "● CRM local (somente este navegador)" : "● CRM sincronizado: " + (mq.data?.workspaces?.name ?? "")}</div>
@@ -166,7 +170,7 @@ function App({ userId, email }: { userId: string; email: string }) {
         </div>
       </aside>
       <main className="min-w-0 flex-1 p-5 md:p-10 max-w-[1500px]">
-        <header className="mb-8"><div className="text-xs text-blue-400 uppercase tracking-[.2em]">Inteligência comercial</div><h1 className="text-3xl font-semibold mt-2">{tab === "Radar" ? "Encontre sua próxima venda" : tab === "CRM" ? "Pipeline comercial" : tab === "Equipe" ? "Equipe do workspace" : "Visão geral"}</h1></header>
+        <header className="mb-8"><div className="text-xs text-blue-400 uppercase tracking-[.2em]">Inteligência comercial</div><h1 className="text-3xl font-semibold mt-2">{tab === "Radar" ? "Encontre sua próxima venda" : tab === "CRM" ? "Pipeline comercial" : tab === "Equipe" ? "Equipe do workspace" : tab === "Comercial" ? "Inteligência de vendas" : "Visão geral"}</h1></header>
         {cloudOff && <div className="mb-5 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-amber-200">Sua conta não pertence a nenhum workspace. Usando CRM local; a busca no radar exige convite para um workspace.</div>}
         {ws && !useLocal && localLeads.length > 0 && <div className="mb-5 rounded-xl border border-blue-500/40 bg-blue-500/10 p-4 text-sm flex flex-wrap gap-3 items-center"><span>Há {localLeads.length} leads no CRM local deste navegador.</span><button onClick={() => void migrate()} className="bg-blue-600 rounded-lg px-3 py-1.5">Migrar para o CRM sincronizado</button><span className="text-xs text-slate-400">Opcional; duplicados pela mesma fonte são ignorados.</span></div>}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-7">{([["Empresas na última busca", result?.companies.length ?? 0], ["Leads no CRM", crm.length], ["Interessados", crm.filter(l => l.stage === "Interessado").length], ["Lembretes vencidos", due]] as const).map(([label, n]) => <div key={label} className="bg-[#101d30] border border-slate-800 rounded-xl p-5"><div className="text-xs text-slate-400">{label}</div><div className="text-3xl font-semibold mt-3">{n}</div></div>)}</div>
@@ -182,6 +186,7 @@ function App({ userId, email }: { userId: string; email: string }) {
             <label><input type="checkbox" checked={f.noSite} onChange={e => setF({ ...f, noSite: e.target.checked })} /> Site ausente na fonte</label>
             <label><input type="checkbox" checked={f.whatsapp} onChange={e => setF({ ...f, whatsapp: e.target.checked })} /> WhatsApp comercial publicado</label>
             <label><input type="checkbox" checked={f.hours} onChange={e => setF({ ...f, hours: e.target.checked })} /> Horário publicado</label>
+            <label><input type="checkbox" checked={multi} onChange={e => setMulti(e.target.checked)} disabled={busy} /> Buscar 3 segmentos na mesma cidade</label>
             <label><input type="checkbox" checked={f.onlyNew} onChange={e => setF({ ...f, onlyNew: e.target.checked })} /> Apenas leads novos</label>
           </div>
           <p role="status" className="text-sm text-blue-300 mt-4">{status}</p>
@@ -198,6 +203,7 @@ function App({ userId, email }: { userId: string; email: string }) {
           </>}
         </section>}
 
+        {tab === "Comercial" && <SalesPanel crm={crm} metrics={metrics} insights={insights} />}
         {tab === "Visão geral" && <section className="grid lg:grid-cols-2 gap-5">
           <div className="bg-[#101d30] border border-slate-800 rounded-xl p-6"><h2 className="font-semibold mb-5">Funil de vendas</h2>{STAGES.map(s => { const n = crm.filter(l => l.stage === s).length; return <div key={s} className="mb-4"><div className="flex justify-between text-sm mb-2"><span>{s}</span><span>{n}</span></div><div className="bg-slate-800 rounded h-2"><div className="h-2 bg-blue-500 rounded" style={{ width: (100 * n / Math.max(1, crm.length)) + "%" }} /></div></div>; })}</div>
           <div className="bg-[#101d30] border border-slate-800 rounded-xl p-6 text-sm space-y-3"><h2 className="font-semibold mb-2">Resumo</h2>
@@ -280,4 +286,28 @@ function Drawer({ lead, saved, local, members, onClose, onSave, onUpdate, analyz
     <p role="status" className="text-xs text-blue-300 mt-2">{msg}</p>
     {cloudLead && <div className="mt-6"><div className="text-sm mb-2">Histórico</div><ul className="text-xs text-slate-400 space-y-1">{(events.data ?? []).map(ev => <li key={ev.id}>{fmt(ev.created_at)} · {members.find(m => m.user_id === ev.user_id)?.email ?? "membro"} · {ev.detail}</li>)}</ul></div>}
   </section></div>;
+}
+
+function SalesPanel({crm, metrics, insights}: {crm: Lead[]; metrics: ReturnType<typeof salesMetrics>; insights: ReturnType<typeof segmentInsights>}) {
+  const [incoming,setIncoming] = useState("");
+  const [company,setCompany] = useState("");
+  const [scope,setScope] = useState("");
+  const [price,setPrice] = useState("");
+  const [deadline,setDeadline] = useState("");
+  const [approach,setApproach] = useState<Approach>(APPROACHES[0]);
+  const reply = incoming.trim() ? salesReply(incoming) : null;
+  const proposal = proposalDraft({name: company,scope,price,deadline});
+  const comparisons = approachInsights(crm.flatMap(l => {
+    const match = APPROACHES.find(a => l.note.split("\n").includes("Abordagem registrada: " + a));
+    return match && (l.stage === "Fechado" || l.stage === "Sem interesse") ? [{approach:match,outcome:l.stage as "Fechado"|"Sem interesse"}] : [];
+  }));
+  return <section className="space-y-5">
+    <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">{[["Vendas fechadas",metrics.won],["Sem interesse",metrics.lost],["Em aberto",metrics.pending],["Conversão concluída",metrics.rate===null?"—":(metrics.rate*100).toFixed(1)+"%"]].map(([label,value])=><div key={label} className="bg-[#101d30] border border-slate-800 rounded-xl p-5"><p className="text-xs text-slate-400">{label}</p><p className="text-3xl font-semibold mt-3">{value}</p></div>)}</div>
+    <p className="text-xs text-slate-400">Resultados calculados a partir das etapas registradas no CRM; conversão = fechados / (fechados + sem interesse). Leads sem resposta continuam em aberto.</p>
+    <div className="bg-[#101d30] border border-slate-800 rounded-xl p-5"><h2 className="font-semibold mb-4">Aprendizado por segmento</h2><p className="text-xs text-slate-400 mb-4">Ranking baseado em desfechos registrados, com suavização estatística e mínimo de 10 desfechos para recomendar um segmento. Não representa probabilidade de venda individual.</p>{insights.map(i=><div key={i.category} className="flex flex-wrap justify-between gap-2 border-t border-slate-800 py-3 text-sm"><span>{i.category}</span><span>{i.won} ganhos · {i.lost} perdidos · {i.pending} em aberto</span><span className="text-slate-400">{i.enough?"Conversão observada: "+((i.rate??0)*100).toFixed(1)+"%":"Amostra insuficiente"}</span></div>)}{!insights.length&&<p className="text-sm text-slate-400">Registre vendas e recusas no CRM para comparar nichos.</p>}</div>
+    <div className="bg-[#101d30] border border-slate-800 rounded-xl p-5"><h2 className="font-semibold mb-3">Aprendizado de abordagens</h2><p className="text-xs text-slate-400 mb-3">Registre nas observações do lead uma linha exata com “Abordagem registrada: ” seguida do nome do modelo usado. A comparação usa somente negociações concluídas, não retreina a IA.</p>{comparisons.map(i=><div key={i.approach} className="flex flex-wrap justify-between gap-2 border-t border-slate-800 py-3 text-sm"><span>{i.approach}</span><span>{i.wins} ganhos · {i.losses} perdidos</span><span className="text-slate-400">{i.enough?"Conversão observada: "+(100*i.wins/i.total).toFixed(1)+"%":"Amostra insuficiente"}</span></div>)}<label className="block text-sm mt-3">Empresa<input className={input} value={company} onChange={e=>setCompany(e.target.value)}/></label><label className="block text-sm mt-3">Modelo<select className={input} value={approach} onChange={e=>setApproach(e.target.value as Approach)}>{APPROACHES.map(a=><option key={a}>{a}</option>)}</select></label>{company.trim()&&<p className="bg-[#09111f] rounded-lg p-3 mt-3 text-sm">{approachDraft(company,approach)}</p>}</div>
+    <div className="grid lg:grid-cols-2 gap-5"><div className="bg-[#101d30] border border-slate-800 rounded-xl p-5"><h2 className="font-semibold mb-3">Assistente de atendimento</h2><p className="text-xs text-slate-400">Simulador por regras, para respostas a clientes que iniciaram ou autorizaram contato. WhatsApp ainda não conectado.</p><textarea className={input} rows={4} placeholder="Cole a mensagem recebida do cliente" value={incoming} onChange={e=>setIncoming(e.target.value)}/>{reply&&<div className="mt-3 space-y-2 text-sm"><p className="text-blue-300">Etapa sugerida: {reply.next}</p><p>{reply.intent==="optout"?"Não enviar mensagens. Registrar recusa no CRM.":reply.reply}</p></div>}</div>
+    <div className="bg-[#101d30] border border-slate-800 rounded-xl p-5"><h2 className="font-semibold mb-3">Proposta para revisão</h2><p className="text-xs text-slate-400">Valores e prazos são definidos pela equipe. Nenhum contrato é aprovado automaticamente.</p>{([[ "Escopo",scope,setScope],["Investimento",price,setPrice],["Prazo",deadline,setDeadline]] as const).map(([label,value,set])=><label key={label} className="text-sm block mt-3">{label}<input value={value} onChange={e=>set(e.target.value)} className={input}/></label>)}{proposal&&<textarea readOnly rows={7} className={input} value={proposal}/>}</div></div>
+    <div className="bg-[#101d30] border border-slate-800 rounded-xl p-5"><h2 className="font-semibold">WhatsApp Business · não conectado</h2><p className="text-sm text-slate-400 mt-2">A conexão oficial exige configuração e autorização na Meta, consentimento dos destinatários e um webhook seguro. Nenhuma mensagem é enviada automaticamente nesta versão.</p></div>
+  </section>;
 }

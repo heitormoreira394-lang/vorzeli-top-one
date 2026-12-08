@@ -117,3 +117,16 @@ export const analyzeLead = createServerFn({ method: "POST" })
     await context.supabase.from("lead_events").insert({ workspace_id: lead.workspace_id, lead_id: lead.id, user_id: context.userId, detail: analysis.origem === "ia" ? "Análise gerada por IA (" + (analysis.modelo ?? "") + ")" : "Análise por regras" });
     return analysis;
   });
+
+/** Authenticated diagnostics; never returns credentials or personal messages. */
+export const getWhatsAppStatus = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((d) => z.object({ workspaceId: z.string().uuid() }).parse(d))
+  .handler(async ({ data, context }) => {
+    await requireMember(context.supabase, data.workspaceId, context.userId);
+    const { whatsappConfiguration } = await import("./whatsapp.server");
+    const c = whatsappConfiguration();
+    const configuredForWorkspace = process.env.WA_WORKSPACE_ID === data.workspaceId;
+    if (!configuredForWorkspace) return { receiver: false, sender: false, dedicated: false, automatic: false, path: c.path };
+    return c;
+  });

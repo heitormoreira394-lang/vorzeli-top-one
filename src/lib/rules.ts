@@ -19,7 +19,7 @@ export const searchInput = z.object({
   workspaceId: z.string().uuid(),
   city: z.string().trim().regex(/^[\p{L}\p{M} .'-]{2,80}$/u, "Cidade inválida"),
   uf: z.string().refine((u) => UFS.includes(u), "UF inválida"),
-  category: z.string().refine((c) => c in CATEGORIES, "Segmento inválido"),
+  category: z.string().refine((c) => Object.hasOwn(CATEGORIES, c), "Segmento inválido"),
 });
 export type SearchInput = z.infer<typeof searchInput>;
 
@@ -40,7 +40,7 @@ export function cacheKey(i: Pick<SearchInput, "city" | "uf" | "category">) {
 
 export function overpassQuery(i: Pick<SearchInput, "city" | "uf" | "category">) {
   const filter = CATEGORIES[i.category];
-  if (!filter) throw new Error("Segmento inválido");
+  if (!Object.hasOwn(CATEGORIES, i.category) || !filter) throw new Error("Segmento inválido");
   return `[out:json][timeout:20];area["ISO3166-2"="BR-${i.uf}"]->.state;rel(area.state)["boundary"="administrative"]["admin_level"="8"]["name"=${JSON.stringify(i.city.trim())}];map_to_area->.city;nwr${filter}["name"](area.city);out tags ${MAX_RESULTS};`;
 }
 
@@ -51,16 +51,17 @@ export function parseElements(elements: OsmElement[], i: Pick<SearchInput, "city
   for (const e of elements.slice(0, MAX_RESULTS)) {
     if (!["node", "way", "relation"].includes(e.type) || !Number.isInteger(e.id)) continue;
     const t = e.tags ?? {};
-    const name = (t["name"] ?? "").trim().slice(0, 300);
-    if (!name) continue;
+    const tag = (k: string) => typeof t[k] === "string" ? t[k].trim().slice(0, 1000) : "";
+    const name = tag("name").slice(0, 300);
+    if (!name || /^(government|public)$/i.test(tag("operator:type")) || /^(unidade (b[aá]sica|de sa[uú]de)|ubs\b|upa\b|posto de sa[uú]de\b)/i.test(name)) continue;
     const sourceId = `${e.type}/${e.id}`;
     out.set(sourceId, {
       sourceId, sourceUrl: `https://www.openstreetmap.org/${sourceId}`, name,
       city: `${i.city.trim()} – ${i.uf}`, category: i.category,
-      website: t["website"] ?? t["contact:website"] ?? t["url"] ?? "",
-      phone: t["contact:phone"] ?? t["phone"] ?? "",
-      whatsapp: t["contact:whatsapp"] ?? t["whatsapp"] ?? "",
-      hours: t["opening_hours"] ?? "",
+      website: tag("website") || tag("contact:website") || tag("url"),
+      phone: tag("contact:phone") || tag("phone"),
+      whatsapp: tag("contact:whatsapp") || tag("whatsapp"),
+      hours: tag("opening_hours"),
     });
   }
   return [...out.values()];
@@ -92,11 +93,14 @@ export const score = (l: Scorable) => Math.min(100, scoreBreakdown(l).reduce((s,
 
 /** Returns wa.me digits only for an explicitly published WhatsApp number. */
 export function whatsappLink(whatsapp: string): string | null {
-  const d = whatsapp.replace(/\D/g, "");
+  const raw = whatsapp.trim();
+  const candidate = raw.replace(/^https:\/\/wa\.me\//i, "");
+  if (!/^\+?[\d ()-]+$/.test(candidate)) return null;
+  const d = candidate.replace(/\D/g, "");
   const full = d.length === 10 || d.length === 11 ? "55" + d : d;
   return /^\d{12,15}$/.test(full) ? full : null;
 }
-export const canContact = (stage: string) => stage !== "Sem interesse";
+export const canContact = (stage: string) => stage !== "Sem interesse" && stage !== "Fechado";
 
 export const analysisSchema = z.object({
   motivos: z.array(z.string().max(300)).max(6),

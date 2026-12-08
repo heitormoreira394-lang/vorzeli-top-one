@@ -41,7 +41,7 @@ export function cacheKey(i: Pick<SearchInput, "city" | "uf" | "category">) {
 export function overpassQuery(i: Pick<SearchInput, "city" | "uf" | "category">) {
   const filter = CATEGORIES[i.category];
   if (!filter) throw new Error("Segmento inválido");
-  return `[out:json][timeout:25];area["ISO3166-2"="BR-${i.uf}"]->.state;area["boundary"="administrative"]["admin_level"="8"]["name"=${JSON.stringify(i.city.trim())}](area.state)->.city;nwr${filter}["name"](area.city);out tags ${MAX_RESULTS};`;
+  return `[out:json][timeout:20];area["ISO3166-2"="BR-${i.uf}"]->.state;rel(area.state)["boundary"="administrative"]["admin_level"="8"]["name"=${JSON.stringify(i.city.trim())}];map_to_area->.city;nwr${filter}["name"](area.city);out tags ${MAX_RESULTS};`;
 }
 
 type OsmElement = { type: string; id: number; tags?: Record<string, string> };

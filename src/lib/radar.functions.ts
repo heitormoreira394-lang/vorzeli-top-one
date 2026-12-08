@@ -15,7 +15,7 @@ export const getBootstrapStatus = createServerFn({ method: "GET" }).handler(asyn
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
   const { count, error } = await supabaseAdmin.from("workspaces").select("id", { count: "exact", head: true });
   if (error) throw new Error("Falha ao verificar configuração.");
-  return { open: (count ?? 0) === 0 };
+  return { open: process.env["VORZELI_BOOTSTRAP_ENABLED"] === "true" && count === 0 };
 });
 
 /** One-time setup: only works while no workspace exists. Sends an invite; the invitee becomes owner. */
@@ -23,8 +23,8 @@ export const bootstrapOwner = createServerFn({ method: "POST" })
   .inputValidator((d) => z.object({ email: emailSchema, workspace: z.string().trim().min(1).max(80) }).parse(d))
   .handler(async ({ data }) => {
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-    const { count } = await supabaseAdmin.from("workspaces").select("id", { count: "exact", head: true });
-    if ((count ?? 0) > 0) return { ok: false, message: "A configuração inicial já foi concluída. Peça um convite ao dono do workspace." };
+    const { count, error } = await supabaseAdmin.from("workspaces").select("id", { count: "exact", head: true });
+    if (error || process.env["VORZELI_BOOTSTRAP_ENABLED"] !== "true" || count !== 0) return { ok: false, message: "A configuração inicial já foi concluída. Peça um convite ao dono do workspace." };
     const redirectTo = origin() ? origin() + "/reset-password" : undefined;
     const inv = await supabaseAdmin.auth.admin.inviteUserByEmail(data.email, redirectTo ? { redirectTo } : {});
     if (inv.error || !inv.data.user) { console.error("[bootstrap]", inv.error); return { ok: false, message: "Não foi possível enviar o convite agora." }; }
@@ -91,7 +91,9 @@ export const searchCompanies = createServerFn({ method: "POST" })
     ]);
     if ((m.count ?? 0) >= SEARCH_LIMIT_PER_MINUTE) return fallback(`Limite de ${SEARCH_LIMIT_PER_MINUTE} buscas novas por minuto. Aguarde um pouco.`);
     if ((d.count ?? 0) >= SEARCH_LIMIT_PER_DAY) return fallback(`Limite diário de ${SEARCH_LIMIT_PER_DAY} buscas novas do workspace atingido.`);
-    await context.supabase.from("usage_log").insert({ workspace_id: data.workspaceId, user_id: context.userId, kind: "search" });
+    if (m.error || d.error) return fallback("Não foi possível verificar o limite de pesquisas.");
+    const reservation = await context.supabase.from("usage_log").insert({ workspace_id: data.workspaceId, user_id: context.userId, kind: "search" });
+    if (reservation.error) return fallback("Não foi possível registrar a pesquisa.");
 
     const { fetchOverpass } = await import("./radar.server");
     try {
@@ -113,16 +115,21 @@ export const analyzeLead = createServerFn({ method: "POST" })
     if (!lead) throw new Error("Lead não encontrado ou sem acesso.");
     const evidence = { name: lead.name, city: lead.city, category: lead.category, website: lead.website, websiteStatus: lead.website_status as WebsiteStatus, phone: lead.phone, whatsapp: lead.whatsapp, hours: lead.hours, sourceUrl: lead.source_url };
     const monthStart = new Date(); monthStart.setUTCDate(1); monthStart.setUTCHours(0, 0, 0, 0);
-    const { count } = await context.supabase.from("usage_log").select("id", { count: "exact", head: true }).eq("workspace_id", lead.workspace_id).eq("kind", "ai").gt("created_at", monthStart.toISOString());
+    const { count, error: usageError } = await context.supabase.from("usage_log").select("id", { count: "exact", head: true }).eq("workspace_id", lead.workspace_id).eq("kind", "ai").gt("created_at", monthStart.toISOString());
     let analysis: Analysis;
-    if ((count ?? 0) >= AI_LIMIT_PER_MONTH) {
+    if (process.env["VORZELI_PAID_AI_ALLOWED"] !== "true") {
+      analysis = deterministicAnalysis(evidence, "Modo sem cobrança: análise por regras. Gemini requer liberação explícita de uso da API.");
+    } else if (usageError) {
+      analysis = deterministicAnalysis(evidence, "Não foi possível confirmar a cota de IA; usada análise por regras.");
+    } else if ((count ?? 0) >= AI_LIMIT_PER_MONTH) {
       analysis = deterministicAnalysis(evidence, `Limite interno de ${AI_LIMIT_PER_MONTH} análises de IA por mês atingido; usada análise por regras.`);
     } else {
-      await context.supabase.from("usage_log").insert({ workspace_id: lead.workspace_id, user_id: context.userId, kind: "ai" });
-      const { aiAnalysis } = await import("./radar.server");
-      analysis = await aiAnalysis(evidence);
+      const reservation = await context.supabase.from("usage_log").insert({ workspace_id: lead.workspace_id, user_id: context.userId, kind: "ai" });
+      if (reservation.error) analysis = deterministicAnalysis(evidence, "Não foi possível registrar uso de IA; usada análise por regras.");
+      else { const { aiAnalysis } = await import("./radar.server"); analysis = await aiAnalysis(evidence); }
     }
-    await context.supabase.from("leads").update({ ai_analysis: analysis as never }).eq("id", lead.id);
+    const saved = await context.supabase.from("leads").update({ ai_analysis: analysis as never }).eq("id", lead.id);
+    if (saved.error) throw new Error("Não foi possível salvar a análise.");
     await context.supabase.from("lead_events").insert({ workspace_id: lead.workspace_id, lead_id: lead.id, user_id: context.userId, detail: analysis.origem === "ia" ? "Análise gerada por IA (" + (analysis.modelo ?? "") + ")" : "Análise por regras" });
     return analysis;
   });

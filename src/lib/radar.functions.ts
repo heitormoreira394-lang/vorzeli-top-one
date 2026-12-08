@@ -74,14 +74,23 @@ export const searchCompanies = createServerFn({ method: "POST" })
     const cached = await supabaseAdmin.from("search_cache").select("payload, fetched_at").eq("key", key).gt("expires_at", new Date().toISOString()).maybeSingle();
     if (cached.data) return { companies: cached.data.payload as Company[], fetchedAt: cached.data.fetched_at, cached: true, source: "OpenStreetMap (cache)" };
 
+    // Reuse historical results only when fresh search is unavailable. Mark age explicitly.
+    const historical = await supabaseAdmin.from("search_cache").select("payload, fetched_at").eq("key", key).gt("fetched_at", new Date(Date.now() - 7 * 86400000).toISOString()).maybeSingle();
+    const fallback = (reason: string): SearchResult => {
+      if (historical.data && Array.isArray(historical.data.payload) && historical.data.payload.length > 0) {
+        return { companies: historical.data.payload as Company[], fetchedAt: historical.data.fetched_at, cached: true, source: "OpenStreetMap (cache histórico, até 7 dias)", error: reason + " Exibindo resultados históricos da mesma pesquisa; confira a data e confirme os dados." };
+      }
+      return { companies: [], fetchedAt: "", cached: false, source: "", error: reason + " Nenhum resultado histórico disponível. Use a pesquisa externa para conferência manual." };
+    };
+
     const minuteAgo = new Date(Date.now() - 60_000).toISOString();
     const dayAgo = new Date(Date.now() - 86_400_000).toISOString();
     const [m, d] = await Promise.all([
       context.supabase.from("usage_log").select("id", { count: "exact", head: true }).eq("workspace_id", data.workspaceId).eq("user_id", context.userId).eq("kind", "search").gt("created_at", minuteAgo),
       context.supabase.from("usage_log").select("id", { count: "exact", head: true }).eq("workspace_id", data.workspaceId).eq("kind", "search").gt("created_at", dayAgo),
     ]);
-    if ((m.count ?? 0) >= SEARCH_LIMIT_PER_MINUTE) return { companies: [], fetchedAt: "", cached: false, source: "", error: `Limite de ${SEARCH_LIMIT_PER_MINUTE} buscas novas por minuto. Aguarde um pouco.` };
-    if ((d.count ?? 0) >= SEARCH_LIMIT_PER_DAY) return { companies: [], fetchedAt: "", cached: false, source: "", error: `Limite diário de ${SEARCH_LIMIT_PER_DAY} buscas novas do workspace atingido.` };
+    if ((m.count ?? 0) >= SEARCH_LIMIT_PER_MINUTE) return fallback(`Limite de ${SEARCH_LIMIT_PER_MINUTE} buscas novas por minuto. Aguarde um pouco.`);
+    if ((d.count ?? 0) >= SEARCH_LIMIT_PER_DAY) return fallback(`Limite diário de ${SEARCH_LIMIT_PER_DAY} buscas novas do workspace atingido.`);
     await context.supabase.from("usage_log").insert({ workspace_id: data.workspaceId, user_id: context.userId, kind: "search" });
 
     const { fetchOverpass } = await import("./radar.server");
@@ -92,7 +101,7 @@ export const searchCompanies = createServerFn({ method: "POST" })
       await supabaseAdmin.from("search_cache").upsert({ key, payload: companies, fetched_at: fetchedAt, expires_at: new Date(Date.now() + CACHE_TTL_MS).toISOString() });
       return { companies, fetchedAt, cached: false, source: "OpenStreetMap via " + new URL(endpoint).host };
     } catch (e) {
-      return { companies: [], fetchedAt: "", cached: false, source: "", error: e instanceof Error ? e.message : "Falha na consulta." };
+      return fallback(e instanceof Error ? e.message : "Falha na consulta.");
     }
   });
 
